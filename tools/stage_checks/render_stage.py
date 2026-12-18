@@ -3,8 +3,9 @@
     python render_stage.py STAGE.usda OUT_PREFIX [eevee|cycles] [WIDTH HEIGHT]
 
 Imports the stage's visible, render-purpose geometry (the invisible collision parts are guides: skipped), lights it,
-aims two cameras (front, three-quarter) at its bounding box, writes OUT_PREFIX_front.png and OUT_PREFIX_3q.png, and a
-third looking down at the placed objects (OUT_PREFIX_top.png: into totes, bins and drawers).
+aims two cameras (front, three-quarter) at its bounding box, writes OUT_PREFIX_front.png and OUT_PREFIX_3q.png, and two
+framed on the placed objects: one from above at an angle (OUT_PREFIX_top.png), one straight down (OUT_PREFIX_down.png:
+what is inside a deep tote, bin or drawer, below its rim; inside a closed holder, a fridge or a cabinet, it shows the roof).
 """
 import math
 import os
@@ -55,29 +56,37 @@ reach = max(size.x, size.z) * 1.15 / (2 * math.tan(cam.data.angle / 2)) + size.y
 views = {"front": Vector((0, -1, 0.18)), "3q": Vector((0.75, -1, 0.45))}
 
 
-def fixed(o):  # a fixed thing (table, tote, fridge...): under the stage's "Fixed" prim; placed objects are not
-    while o is not None:
-        if o.name.split(".")[0] == "Fixed":
-            return True
-        o = o.parent
-    return False
+def placed_bounds():
+    """The placed objects' bounds, read from the stage (`<root>/Placed`): Blender's import drops the stage's groups
+    (Fixed, Released, Placed), so they cannot be told apart in Blender. The jukebox writes Z-up metres, as Blender."""
+    try:
+        from pxr import Usd, UsdGeom
+    except ImportError:
+        return None
+    st = Usd.Stage.Open(stage)
+    prim = next((p for p in st.Traverse() if p.GetName() == "Placed"), None)
+    if prim is None:
+        return None
+    r = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "render"]).ComputeWorldBound(prim).ComputeAlignedRange()
+    return None if r.IsEmpty() else (Vector(r.GetMin()), Vector(r.GetMax()))
 
 
-# "top": looking down at the placed objects (into totes, bins, drawers), framed on them with a margin
-ilo = Vector((math.inf,) * 3); ihi = Vector((-math.inf,) * 3)
-for o in meshes:
-    if not fixed(o):
-        for c in o.bound_box:
-            p = o.matrix_world @ Vector(c)
-            ilo = Vector(map(min, ilo, p)); ihi = Vector(map(max, ihi, p))
+# "top" and "down": framed on the placed objects (into totes, bins, drawers), from above at an angle and straight down
+ilo, ihi = placed_bounds() or (lo, hi)                   # without pxr or placed objects: the whole scene
 if ilo.x < math.inf:
     views["top"] = Vector((0.45, -1, 1.25))
+    views["down"] = Vector((0, 0, 1))                       # straight down, the front at the bottom of the picture
     icentre = (ilo + ihi) / 2
     isize = Vector(max(v, 0.25) for v in (ihi - ilo))
     ireach = max(isize.x, isize.y, isize.z) * 1.5 / (2 * math.tan(cam.data.angle / 2)) + isize.z / 2
 for view, d in views.items():
-    at = icentre if view == "top" else centre
-    cam.location = at + d.normalized() * (ireach if view == "top" else reach * (1.0 if view == "front" else 1.15))
+    near = view in ("top", "down")
+    at = icentre if near else centre
+    far = ireach if view == "top" else reach * (1.0 if view == "front" else 1.15)
+    if view == "down":                                      # the placed objects' footprint fills the picture, with a margin
+        th = math.tan(cam.data.angle / 2); tv = th * h / w
+        far = max(isize.x / (2 * th), isize.y / (2 * tv)) * 1.3 + isize.z / 2
+    cam.location = at + d.normalized() * far
     cam.rotation_euler = (at - cam.location).to_track_quat("-Z", "Y").to_euler()
     scn.render.filepath = f"{prefix}_{view}.png"
     t = time.time(); bpy.ops.render.render(write_still=True)

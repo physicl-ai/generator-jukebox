@@ -139,11 +139,12 @@ final report (step 7), `### Gaps` and `### Obstacles` (what got in the way, and 
    judged here, on the scene; do not generate objects only to look at them.
    `check()` tests physics only: a scene can pass it and still make no sense. **Each round is, in this order:**
    1. run the script, render, wait until the render command has ended (views of two builds mixed make a wasted
-      critique), look at the renders, and check that the last fix did not empty another place;
+      critique), look at the renders (the three-quarter view, and for a container its down view: what is inside,
+      under the rim), and check that the last fix did not empty another place;
    2. **critique**: call the `jukebox-critic` agent (`.claude/agents/jukebox-critic.md`; the Agent tool,
       `subagent_type: "jukebox-critic"`, `run_in_background: false`: wait for its answer) with the request word for
       word, the user's photo or reference images (their paths) when there are some, the brief's assumptions and the
-      paths of the renders, never the script. It answers with the list of what is not plausible and
+      paths of all four renders, never the script. It answers with the list of what is not plausible and
       `Overall: yes|partly|no`. When `jukebox-critic` is not among your agents (the repository was cloned after
       the session started: agents load with the session), call a new general-purpose agent instead, each round
       (`subagent_type: "general-purpose"`; never a message to an earlier one: the critic sees each round fresh), its
@@ -228,7 +229,7 @@ model or session does the work.
   `<scene-name>_v2`, never a new top-level folder.
 - **Everything for the scene lives in that folder:** the script (`<scene-name>.py`), its
   `.log.jsonl`, `physicl-assets/`, the saved stage folder (`<scene-name>_s<SEED>/`, with the
-  `.usda` and `.scene.json`), and the renders (`<scene-name>_3q.png`, `_front.png`, `_top.png`).
+  `.usda` and `.scene.json`), and the renders (`<scene-name>_3q.png`, `_front.png`, `_top.png`, `_down.png`).
 - **Run from that folder:** `cd scenes/<scene-name>`, then run the script and the renderer
   with the clone's interpreter by its path.
 - **Scratch and throwaway scripts** (catalogue searches, size checks) go in
