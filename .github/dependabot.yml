@@ -1,0 +1,11 @@
+# Actions are pinned to commit SHAs; this keeps the pins current. Python dependencies are open ranges, covered by
+# Dependabot security alerts instead of version-bump pull requests.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

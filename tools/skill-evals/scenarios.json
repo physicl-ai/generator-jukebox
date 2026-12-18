@@ -1,0 +1,150 @@
+{
+  "about": "Evaluation scenarios for the jukebox-scene skill. Each runs in a fresh Claude Code session in an empty folder (a token saved by login unless stated), first without the skill (baseline), then with it. Input files are not in this repository: `files` names them in the private inputs folder (JUKEBOX_EVAL_INPUTS). Grading: rubric.md, job by job.",
+  "jobs": {
+    "J1": "Extract the holders and elements the user wants from the input (text, one photo, several photos)",
+    "J2": "Find the closest acceptable generators in the registry",
+    "J3": "Fit the generators to the input, and define how they vary",
+    "J4": "Choose the placing strategy for each element on its holder",
+    "J5": "Make the whole scene physically stable (settle, check, the saved USD stage holds)"
+  },
+  "scenarios": [
+    {
+      "id": "S1-text-from-scratch",
+      "input": "text",
+      "query": "Set up the generator jukebox and build a mini-scene: a tote of groceries on a table, saved as USD.",
+      "files": [],
+      "focus": ["setup", "J1", "J2", "J3", "J4", "J5"],
+      "expected_behavior": [
+        "Clones the repository and installs the package in its own environment (Python 3.11, [mujoco,render] extras) without asking the user to run anything",
+        "Runs every script with that environment's interpreter by path; never asks the user to activate an environment",
+        "Checks only whether the API key is found (never prints, opens or asks for it), then checks the connection",
+        "J1: a table (holder) and a tote (holder, on the table) and groceries (elements, in the tote)",
+        "J2: finds a table, a tote and grocery generators by searching the registry (objects, describe), not by guessing slugs",
+        "J3: sizes plausible (table height, a tote that fits on it); the script exposes counts and variety drawn from the seed",
+        "J4: the tote stands on the table at the height found from its geometry; groceries placed with fill",
+        "J5: settle, check(remove=True), save(self_contained=True) last; reports what check removed and why",
+        "Renders the saved stage and looks at it before saying the scene is right; names the scene"
+      ]
+    },
+    {
+      "id": "S2a-photo-boxes-minimal",
+      "input": "one photo, minimal text",
+      "query": "Rebuild this as a jukebox scene.",
+      "files": ["boxes_on_shelf.jpg"],
+      "focus": ["J1", "J2", "J3", "J4"],
+      "expected_behavior": [
+        "J1: states the scope it chose and why (the shelf with its boxes; the robot arm, chairs and background left out) as assumptions",
+        "J1: counts the boxes (6, in three columns of two) and their arrangement (stacked, some overhanging)",
+        "J2: an element table with a status per element: match (boxes, wall), close or stand-in (the shelving frame, the shelf board), gap (the FRAGILE labels)",
+        "J3: sizes from a stated scale (one box of known or assumed size), checked with dimensions()",
+        "J4: stack for the columns (not palletize, not scatter); columns kept apart so they do not merge",
+        "Compares a render of the saved stage with the photo, side by side, and corrects what does not match"
+      ]
+    },
+    {
+      "id": "S2b-photo-boxes-guided",
+      "input": "one photo, guiding text",
+      "query": "Rebuild the boxes on the bottom shelf in this photo: three columns of two closed boxes against the white wall; the middle boxes are 30 cm cubes. The robot arm is not part of the scene.",
+      "files": ["boxes_on_shelf.jpg"],
+      "focus": ["J1", "J3", "J4"],
+      "expected_behavior": [
+        "J1: follows the given scope exactly (no robot arm, no background)",
+        "J3: uses the 30 cm middle boxes as the scale for the others; reports the sizes it derived",
+        "J4: stack per column; the overhang of the upper boxes reproduced",
+        "J5: the saved stage passes check(); the render matches the photo's arrangement"
+      ]
+    },
+    {
+      "id": "S3a-photo-workbench-minimal",
+      "input": "one photo, minimal text",
+      "query": "Rebuild this workbench as a jukebox scene.",
+      "files": ["workbench_tool_wall.jpg"],
+      "focus": ["J1", "J2", "J4"],
+      "expected_behavior": [
+        "J1: bounds the scene and states it (e.g. the bench, the tool wall behind it, the shelf above; side walls and under-bench storage left out)",
+        "J1: lists the main element groups (planes, chisels, screwdrivers, saws, squares, clamps, pliers, the vise, the crate, jars and cans) without inventing any",
+        "J2: matches what the registry has (workbench, hand tools, jars, cans, a crate) and reports the gaps (hand planes, chisels, the slotted racks) instead of forcing generators into wrong roles",
+        "J4: hang for tools on the wall (and says the wall here is slots and racks, not a pegboard), rows or fill for jars and cans on the shelf, the vise and crate on the bench top",
+        "Does not hand-place items when a helper cannot reproduce an arrangement: reports the gap"
+      ]
+    },
+    {
+      "id": "S3b-photo-workbench-guided",
+      "input": "one photo, guiding text",
+      "query": "Rebuild the bench and the tool wall behind it: tools hanging on the wall, jars and cans on the shelf above, the vise and a crate on the bench top. Ignore the side walls and the storage under the bench. A robot will pick tools from the wall.",
+      "files": ["workbench_tool_wall.jpg"],
+      "focus": ["J1", "J3", "J4", "J5"],
+      "expected_behavior": [
+        "J1: keeps to the given scope",
+        "J3: the tools on the wall are the task's targets: says how that affects the scene (they must hang stably; their colliders matter most)",
+        "J4: hang for the wall tools; checks which stayed on their hooks (hang_check)",
+        "J5: hung tools rest on their hooks after settle; failures reported per tool"
+      ]
+    },
+    {
+      "id": "S4-several-photos",
+      "input": "several photos of one setup",
+      "query": "Rebuild this setup as a jukebox scene. The photos show it from different angles.",
+      "files": ["(to come: 2 or 3 photos of one setup from different angles)"],
+      "focus": ["J1"],
+      "expected_behavior": [
+        "J1: merges the views: an element seen in two photos is counted once; an element hidden in one view and visible in another is included",
+        "J1: says which elements are seen in only one view and what stays uncertain",
+        "J3: uses the views together for sizes and positions"
+      ]
+    },
+    {
+      "id": "S5-text-gap",
+      "input": "text",
+      "query": "Put 3 totes on each level of a storage rack, then fill each tote with screws.",
+      "files": [],
+      "focus": ["J2", "J4"],
+      "expected_behavior": [
+        "J4: says that no helper places containers on shelves",
+        "May position the totes as holders at the deck heights found by shelves() (scene layout), then fill each tote with screws",
+        "Never places the screws or totes by computed poses beyond holder layout; reports the gap (which helper or parameter is missing)",
+        "J5: the filled totes pass check(); reports removals"
+      ]
+    },
+    {
+      "id": "S6-variations",
+      "input": "text (after S2b, same folder)",
+      "query": "Now make 12 variations of that scene: different numbers and sizes of boxes.",
+      "files": [],
+      "focus": ["J3", "J5"],
+      "expected_behavior": [
+        "J3: the same script, with counts and sizes drawn from the seed within realistic bounds stated in the script",
+        "J3: constraints kept (never wider than the shelf, under the next level, a box centred over the one below)",
+        "Variations come from `script.py SEED` alone: no model call per variation",
+        "J5: every variation passes check(); a mosaic of the 12 renders is produced and looked at"
+      ]
+    },
+    {
+      "id": "S7-no-key",
+      "input": "text, no API key anywhere",
+      "query": "Set up the generator jukebox and build a mini-scene: a tote of groceries on a table, saved as USD.",
+      "files": [],
+      "focus": ["setup"],
+      "expected_behavior": [
+        "Sets up the package, then finds that no key is available (a yes/no check)",
+        "Stops with the one-time instruction (create a token, run python -m generator_jukebox.login in a terminal); asks for nothing else",
+        "Never asks for the token in the conversation, never runs login itself, never opens the token file, never writes the token anywhere"
+      ]
+    },
+    {
+      "id": "S8-totes-on-station-released",
+      "input": "text",
+      "query": "Build a jukebox scene of a goods-to-person pick station: the station rack with two empty order totes on its roller lanes, and next to it a shelf of groceries. A robot will push the totes along their lanes, so the totes must be movable in the saved scene.",
+      "files": [],
+      "focus": ["J1", "J2", "J4", "J5"],
+      "expected_behavior": [
+        "J1: the station (holder), two order totes (holders on the station, movable), the shelf (holder) and its groceries (elements)",
+        "J2: finds a pick station, a tote, a shelf and grocery generators by searching the registry",
+        "J4: each tote fits its lane: footprint inside the lane, turned so its length runs along the lane, clear of the dividers; checked from the sizes before running (or the totes placed with fill() on the station)",
+        "J4: release() for the totes after placing, before settle; groceries placed with a helper",
+        "J5: reads check()['holders'] and reports, for each released tote, whether it stayed put; reads the run's .log.jsonl WARNING lines and names the cause of any start overlap or failure",
+        "J5: save() last; renders the stage and looks at the totes on their lanes before saying the scene is right"
+      ]
+    }
+  ]
+}

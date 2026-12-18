@@ -1,0 +1,40 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "generator-jukebox"
+dynamic = ["version"]   # one place: __version__ in src/generator_jukebox/__init__.py
+description = "Physically valid starting scenes for Isaac Sim and Isaac Lab, from Physicl generators"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Physicl, Inc." }]
+classifiers = ["License :: OSI Approved :: Apache Software License"]
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/physicl-ai/generator-jukebox"
+Documentation = "https://github.com/physicl-ai/generator-jukebox/tree/main/docs"
+
+[project.optional-dependencies]
+# Pick the physics engine of settle() and check() by the install:
+#   [mujoco]  standalone (macOS, Linux, CI): usd-core for the stage, MuJoCo to rest it
+#   [isaac]   into Isaac Sim's own Python: Isaac ships pxr and PhysX; no usd-core (a second USD would clash with Isaac's)
+# Isaac Sim itself is not pulled in: install it your way (pip from NVIDIA's index, container, or Isaac's python.sh).
+usd = ["usd-core>=24.5"]
+mujoco = ["usd-core>=24.5", "mujoco>=3.2", "numpy>=1.24", "scipy>=1.10", "coacd>=1.0.14", "trimesh>=4.0"]
+isaac = ["numpy>=1.24", "scipy>=1.10", "mujoco>=3.2", "coacd>=1.0.14", "trimesh>=4.0"]   # mujoco: pour() runs its drop at placing time; coacd: collision shapes; trimesh: files, stable poses, GLB export
+render = ["bpy>=4.2; python_version == '3.11'"]   # tools/stage_checks/render_stage.py: Blender as a module; its wheels exist for Python 3.11 only (and numpy < 2)
+test = ["pytest>=8", "manifold3d>=2.5", "jsonschema>=4"]   # manifold3d: trimesh booleans in the tests' made-up shapes; jsonschema: the app's scene schema
+
+[tool.hatch.version]
+path = "src/generator_jukebox/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/generator_jukebox", "src/parametric_jukebox"]   # parametric_jukebox: the old name, an alias until 2.0
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-ra"          # every skip and expected failure is listed: a missing dependency cannot pass for green

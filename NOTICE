@@ -1,0 +1,12 @@
+generator-jukebox (formerly parametric-jukebox)
+Copyright 2026 Physicl, Inc.
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE). That covers this
+repository: the Python package, its documentation, examples, tools and the Claude Code skill.
+
+It does not cover the Physicl Generator service the package calls, its generators and registry, or the
+objects (GLB and USD files) the service generates: access to the service and the rights over generated
+objects are set by Physicl's service terms. The Apache License grants no rights to Physicl's trade names
+or trademarks (section 6).
+
+Isaac Sim and its assets are NVIDIA's, under NVIDIA's licence; nothing of them is included here.

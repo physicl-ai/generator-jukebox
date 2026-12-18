@@ -1,0 +1,19 @@
+# downloaded object files (cached by content hash) and example outputs
+physicl-assets/
+assets/
+*.usda
+*.glb
+Jukebox_*.usd/
+renders/
+MUJOCO_LOG.TXT
+# Python
+__pycache__/
+*.egg-info/
+build/
+dist/
+.venv/
+examples/out/
+.DS_Store
+.bpy/
+.env
+*.log.jsonl
