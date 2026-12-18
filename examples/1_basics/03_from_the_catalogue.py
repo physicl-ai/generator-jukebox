@@ -1,6 +1,7 @@
 """A table set with tableware found in the registry's catalogue, not named in the script.
 
-Introduces: families(), describe(), dimensions(): choosing generators and presets by what they make.
+Introduces: families(), describe(), dimensions(): choosing generators and presets by what they make; status=None
+(every generator, not only those reviewed as ready).
 Builds on: 1_basics/02_variations.py.
 
 The script walks the catalogue to the tableware sub-family, and from the seed picks 4 generators, each with a preset
@@ -41,7 +42,9 @@ show_logs(file=True)
 pc = Client()
 rng = random.Random(SEED)
 
-tree = pc.families(category="decor")          # family -> sub-family -> generators
+# family -> sub-family -> generators. status=None: every generator, ready or not; the default (ready only) leaves
+# too few in decor/tableware for a table setting today
+tree = pc.families(category="decor", status=None)
 print(format_families(tree))
 tableware = tree["decor"]["decor/tableware"]
 
