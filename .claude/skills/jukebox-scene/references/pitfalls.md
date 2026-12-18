@@ -77,6 +77,9 @@
 
 - One object per request; use `pc.instances` / `pc.variations` for batches (parallel). The service rate-limits requests:
   keep `Client(parallel=...)` under about 30.
+- Every object requested is made and billed, placed or not: overfill a holder with repeats from a shared pool (each
+  design requested once), not with a new `variations()` call per lane or bin.
+- Do not download items yourself before a helper: the helper downloads them in parallel, ahead of its loop.
 - The same request gives the same object, returned from storage when asked again: repeated runs are fast.
 - A first run with over a hundred all-unique objects takes minutes (each one is generated, downloaded and given its
   colliders). Draw many items from a shared pool of 10 to 20 objects ([helpers.md](helpers.md), "Variety from the

@@ -436,6 +436,7 @@ class Scene:
         self._fixed_key: Any = None
         self.timing: dict[str, float] = {}   # seconds per method (profiling)
         self._profiles: dict[Any, list[pack.Profile]] = {}
+        self._fetchers: list[_Fetcher] = []                            # items' files fetched ahead (_ahead), innermost last
 
     # -- things in the scene -------------------------------------------------------------------------------------
     def _name(self, name: str) -> str:
@@ -480,9 +481,17 @@ class Scene:
 
         key = (inst.hash, "item-shapes")
         if key not in self._profiles:
-            self._profiles[key] = cached(load_parts(inst.download(self.assets)), "item", self.budgets.get("item"),
+            self._profiles[key] = cached(load_parts(self._file(inst)), "item", self.budgets.get("item"),
                                          self.assets, inst.hash)
         return self._profiles[key]
+
+    def _file(self, inst: "Instance") -> Path:
+        """An item's file: from the helper's fetcher when it is fetching it ahead (_ahead), else downloaded now."""
+        for f in reversed(self._fetchers):
+            path = f.get(inst)
+            if path is not None:
+                return path
+        return inst.download(self.assets)
 
     def _item_mesh(self, inst: "Instance"):
         """An item's colliders as one mesh, own frame: what fill, scatter, stack, rows place."""
@@ -538,7 +547,7 @@ class Scene:
         T = np.eye(4)
         T[:3, :3] = R
         T[:3, 3] = origin
-        path = inst.download(self.assets)
+        path = self._file(inst)
         n = max(len(self.bodies), getattr(self, "_serial", 0))        # never reused, even after a body is taken out
         self._serial = n + 1
         body = Body(self._name(f"{inst.slug.split('/')[-1]}_{n}"), False, T, inst, path, parts=load_parts(path),
@@ -2702,7 +2711,7 @@ class Scene:
         found = dict(found, slots=free)
         placed = 0
         for inst, s in zip(items, found["slots"]):
-            p, _ = pack.load_mesh(inst.download(self.assets))
+            p, _ = pack.load_mesh(self._file(inst))
             c = (p.max(0) + p.min(0)) / 2
             origin = np.array([s["x"], s["y"] + 0.002, s["z"]]) - stand @ c
             self._occupy(rack, self._place(inst, stand, origin, "slots", leans=s["leans"]))
@@ -2954,7 +2963,7 @@ class Scene:
         import numpy as np
         from scipy import ndimage
 
-        path = inst.download(self.assets)
+        path = self._file(inst)
         parts = load_parts(path)
         pts = np.concatenate([p for _, p, _ in parts])
         base, tl = 0, []
@@ -4389,6 +4398,90 @@ def tray_boxes(size, columns: int = 4, rows: int = 1, wall: float = 0.006, floor
         z = -sz / 2 + wall / 2 + k * (sz - wall) / rows
         out.append(((sx, sy - floor, wall), (0, y, z)))
     return out
+
+
+class _Fetcher:
+    """A helper's items' files, downloaded in parallel (`workers` at a time) up to `window` distinct items ahead of the
+    one its loop is at: the loop waits for one file, not for each in turn, and a helper that stops early (a full
+    holder) leaves at most `window` files fetched and not used."""
+
+    def __init__(self, items, assets, workers: int, window: int):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+
+        self.order: list = []
+        self.index: dict[str, int] = {}
+        for i in items:
+            h = getattr(i, "hash", None)
+            if h and h not in self.index and getattr(i, "_client", None) is not None:
+                self.index[h] = len(self.order)
+                self.order.append(i)
+        self.assets, self.window = assets, window
+        self.pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="jukebox-fetch")
+        self.futures: dict[str, Any] = {}
+        self.next = 0
+        self.lock = threading.Lock()
+        self._submit_to(window)
+
+    def _submit_to(self, n: int) -> None:
+        with self.lock:
+            while self.next < min(n, len(self.order)):
+                i = self.order[self.next]
+                self.futures[i.hash] = self.pool.submit(i.download, self.assets)
+                self.next += 1
+
+    def get(self, inst) -> "Path | None":
+        k = self.index.get(getattr(inst, "hash", None))
+        if k is None:
+            return None
+        self._submit_to(k + 1 + self.window)
+        try:
+            return self.futures[inst.hash].result()
+        except Exception:
+            return None                        # downloaded again by the caller, whose error is then raised
+
+    def close(self) -> None:
+        self.pool.shutdown(wait=True, cancel_futures=True)
+
+
+def _ahead(fn, arg: str):
+    """A placing helper whose items' files (`arg`: its items argument; "lanes" for rows) download in parallel
+    ahead of its loop, `Client.parallel` at a time (1: one by one, as they are reached)."""
+    import functools
+    import inspect
+
+    sig = inspect.signature(fn)
+
+    @functools.wraps(fn)
+    def wrapper(self, *a, **k):
+        workers = int(getattr(self.client, "parallel", 1) or 1)
+        b = sig.bind(self, *a, **k)
+        items = b.arguments.get(arg)
+        if workers < 2 or items is None:
+            return fn(self, *a, **k)
+        if arg == "lanes":
+            items = [list(lane) for lane in items]
+            flat = [i for lane in items for i in lane]
+        else:
+            items = flat = list(items)
+        b.arguments[arg] = items
+        f = _Fetcher(flat, self.assets, workers, 2 * workers)
+        if len(f.order) < 2:
+            f.close()
+            return fn(*b.args, **b.kwargs)
+        self._fetchers.append(f)
+        try:
+            return fn(*b.args, **b.kwargs)
+        finally:
+            self._fetchers.remove(f)
+            f.close()
+
+    return wrapper
+
+
+for _name, _arg in (("fill", "items"), ("pour", "items"), ("scatter", "items"), ("stack", "items"),
+                    ("palletize", "boxes"), ("rows", "lanes"), ("slots", "items"), ("hang", "items")):
+    setattr(Scene, _name, _ahead(getattr(Scene, _name), _arg))
 
 
 def _timed(fn):
