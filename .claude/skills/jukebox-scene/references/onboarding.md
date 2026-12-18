@@ -39,7 +39,7 @@ Requirements:
 
    The first line makes a table and 16 grocery variations (cartons, cans, jars) placed upright, rested and checked,
    saved as `first_scene_s42.usda` plus a `.scene.json`; about 30 s on an empty cache. The second writes
-   `first_scene_3q.png`, `first_scene_front.png` and `first_scene_top.png`. Look at them: `check()` tests physics
+   `first_scene_3q.png`, `first_scene_front.png`, `first_scene_top.png` and `first_scene_down.png`. Look at them: `check()` tests physics
    only, the picture shows whether the scene makes sense. No scene is finished before its picture has been looked at.
 5. **Your scene.** Describe it and write its script from the closest example ([helpers.md](helpers.md)), or ask a
    coding agent for it: "a tote of groceries on a table", "a fridge with stocked shelves", "a workbench with tools
