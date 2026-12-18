@@ -99,8 +99,8 @@ final report (step 7), `### Gaps` and `### Obstacles` (what got in the way, and 
    drawn again for every holder (`rng.choices(pool, k=n)`; `references/helpers.md`, "Many objects: a shared pool").
    Size it to the setting: as many distinct products as a real one holds (a dozen in a home fridge, hundreds along a
    supermarket aisle), each with one or a few variations, repeated as it would be (a pack of identical cans, a row
-   of the same bottle). A `variations()` call per lane or bin makes every item a new object, fetched and downloaded
-   one by one.
+   of the same bottle). A `variations()` call per lane or bin makes every item a new object: each one made, billed
+   and downloaded, placed or not.
    **Write it for variation from the first version**, even when one scene is asked for. Before coding, list what the
    seed may change at each level, and what stays fixed and why:
 
@@ -272,4 +272,6 @@ model or session does the work.
   file holding the token, never run `login` for the user, and never ask for the token in the conversation; the
   client reads it by itself.
 - **External service**: one object per request; batches go through `pc.instances([...])` or `pc.variations(...)`
-  (parallel, 8 at a time by default, retried on 429); keep `Client(parallel=...)` under about 30.
+  (parallel, 8 at a time by default, retried on 429); keep `Client(parallel=...)` under about 30. The helpers
+  download their items' files themselves, `parallel` at a time, ahead of the one they place: never download items
+  in a loop of your own before calling them, and never set `parallel=1` (one file at a time).

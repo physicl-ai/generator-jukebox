@@ -96,6 +96,9 @@ print(pc.server_version())         # {"service", "version", "build", "generators
 
 - One object per request; `pc.instances([...])` and `pc.variations(...)` send them in parallel; `variations()` splits
   counts above 10 into several requests (same objects as one large set).
+- The placing helpers download their items' files in parallel (`parallel` at a time), up to `2 x parallel` items
+  ahead of the one they place: a helper that stops early (a full holder) leaves few files downloaded and unused.
+  `Client(parallel=1)` downloads them one by one.
 - The service rate-limits requests; 429, 500, 502, 503, 504 are retried with backoff. Keep `parallel` under ~30.
 - Each request takes 0.3 to a few seconds (up to ~15 s for a heavy object); a request times out after about 30 s.
 - Files come back as links to storage, downloaded once into the assets folder (cached by content hash).
