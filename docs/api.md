@@ -346,7 +346,7 @@ What a placing helper did, returned by each of them: `policy` (the helper's name
 (the holder it placed on or in). `kept`: None until a `check()`, then how many of the `placed` items are still
 in the scene (check(remove=True) takes out those that fail). `Scene.reports` keeps them all, in order.
 
-### `Scene.fill(container: Body, items: Iterable['Instance'], part=None, max_items: int | None = None, height_limit: float | None = None, turns: int = 4, stop_after_misses: int | None = None, min_support: float = 0.0, region: dict | None = None, rotations: str | None = None, inset: float = 0.0, heap: str | float = 'piled') -> Report`
+### `Scene.fill(container: Body, items: Iterable['Instance'], part=None, max_items: int | None = None, height_limit: float | None = None, turns: int = 4, stop_after_misses: int | None = None, min_support: float = 0.0, region: dict | None = None, rotations: str | None = None, inset: float = 0.0, heap: str | float = 'piled', arrange: str = 'neat') -> Report`
 
 *method, `generator_jukebox.place`*
 
@@ -361,7 +361,10 @@ let `check(remove=True)` take away what does not stay (`height_limit` sets anoth
 cutlery in a basket) or "flat" (shortest axis up, on its largest face: books, flat boxes; with `min_support`
 0.4, a flat item that finds no room on the floor rests on the ones there) instead of the packer's own poses.
 `inset` (with `height_limit`, an open support such as a wire rack): keep objects that far inside the
-support's outline. Items keep clear of the rest of the scene: the
+support's outline. `arrange`: "neat" (packed as a person packs: each item standing as it was made, a bottle
+or a carton upright, another pose only where that one does not fit; with no `height_limit` or `region`, a
+tall item may stand out of the top with 60% of it inside, under whatever is overhead) or "heap" (each item in whichever pose rests lowest, inside the rim: a poured
+look, a bin to pick from). Items keep clear of the rest of the scene: the
 holder's other parts when `part` selects some (a dispenser's magazine over its discharged pallet), every other
 fixed thing (a shelf overhead, rollers poking through the floor) and objects other helpers placed, on any
 holder (items rest on what stands in the container, stay under what is over it). Several calls fill the same

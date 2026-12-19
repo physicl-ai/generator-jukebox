@@ -1071,7 +1071,7 @@ class Scene:
     def fill(self, container: Body, items: Iterable["Instance"], part=None, max_items: int | None = None,
              height_limit: float | None = None, turns: int = 4, stop_after_misses: int | None = None,
              min_support: float = 0.0, region: dict | None = None, rotations: str | None = None,
-             inset: float = 0.0, heap: str | float = "piled") -> Report:
+             inset: float = 0.0, heap: str | float = "piled", arrange: str = "neat") -> Report:
         """Pack items into a container (or one of its parts): each where its middle rests lowest, nearer the wall
         among equals; items that don't fit are skipped. `height_limit` (world y) replaces the rim, for open
         supports such as a pallet. `min_support`: share of each footprint that must rest on something (0.4 for
@@ -1083,7 +1083,10 @@ class Scene:
         cutlery in a basket) or "flat" (shortest axis up, on its largest face: books, flat boxes; with `min_support`
         0.4, a flat item that finds no room on the floor rests on the ones there) instead of the packer's own poses.
         `inset` (with `height_limit`, an open support such as a wire rack): keep objects that far inside the
-        support's outline. Items keep clear of the rest of the scene: the
+        support's outline. `arrange`: "neat" (packed as a person packs: each item standing as it was made, a bottle
+        or a carton upright, another pose only where that one does not fit; with no `height_limit` or `region`, a
+        tall item may stand out of the top with 60% of it inside, under whatever is overhead) or "heap" (each item in whichever pose rests lowest, inside the rim: a poured
+        look, a bin to pick from). Items keep clear of the rest of the scene: the
         holder's other parts when `part` selects some (a dispenser's magazine over its discharged pallet), every other
         fixed thing (a shelf overhead, rollers poking through the floor) and objects other helpers placed, on any
         holder (items rest on what stands in the container, stay under what is over it). Several calls fill the same
@@ -1131,6 +1134,9 @@ class Scene:
                       "fill() packs between walls: line items up on an open-sided support with shelves() and rows(); "
                       "or a container mostly outside the part selected", where,
                       round(100 * area / foot) if foot else 0)
+        if arrange not in ("neat", "heap"):
+            raise ValueError(f"arrange: 'neat' or 'heap', not {arrange!r}")
+        neat = arrange == "neat"
         placed = skipped = misses = 0
         reasons: dict[str, int] = {}
         for inst in items:
@@ -1138,7 +1144,8 @@ class Scene:
                 break
             profs = self._oriented(inst, rotations) if rotations else self._item(inst, turns)
             why: dict = {}
-            spot = pack.best_spot(grid, profs, 0.005, step, min_support, ceiling, why=why)
+            spot = pack.best_spot(grid, profs, 0.005, step, min_support, ceiling, why=why, neat=neat and not rotations,
+                                  above_rim=neat and limit is None)
             if spot is None:
                 skipped += 1
                 misses += 1

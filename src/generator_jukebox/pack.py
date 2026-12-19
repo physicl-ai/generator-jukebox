@@ -379,6 +379,10 @@ def item_profiles(pts, tris, res: float, yaws: int = 4) -> list[Profile]:
     return out
 
 
+POSE_COST = 0.15         # m of height: what a pose turned away from the one it was made in costs (fill(arrange="neat"))
+ABOVE_RIM_INSIDE = 0.6   # share of its height an object standing out of the top keeps inside the container
+
+
 SKIP_REASONS = ("wider than the container",                    # no pose fits across the grid at all
                 "no room: no place inside where its footprint fits",   # every placement touches a wall or outside
                 "too tall for the rim",                         # fits only sticking out over the rim / height limit
@@ -388,14 +392,16 @@ SKIP_REASONS = ("wider than the container",                    # no pose fits ac
 
 def best_spot(grid: ContainerGrid, profiles: Iterable[Profile], rim_tolerance: float = 0.005, step: int = 1,
               min_support: float = 0.0, ceiling: "np.ndarray | None" = None, clearance: float = 0.005,
-              why: "dict | None" = None):
+              why: "dict | None" = None, neat: bool = False, above_rim: bool = False):
     """Where one object (any of its poses) rests with its middle lowest, or None. The middle, not the lowest point:
     a long fruit standing on the floor beats one lying across the top. Among equals, nearer the wall, so the first
     objects don't take the middle and leave no room. `step` in cells. `min_support`: the share of the object's
     footprint that must rest on something (within 1 cm), so a box never sits on a corner (0: any contact).
     `ceiling`: per cell, the lowest fixed geometry overhead (inf where none); the object must stay `clearance`
     under it everywhere. `why` (a dict, filled when there is no spot): `"reason"`, the furthest test any pose passed
-    (one of SKIP_REASONS, last ones furthest)."""
+    (one of SKIP_REASONS, last ones furthest). `neat`: a pose turned away from the one the object was made in costs up
+    to POSE_COST of height, so a bottle or a carton stands unless standing does not fit. `above_rim`: an object may stand out of the top when at least ABOVE_RIM_INSIDE of
+    its height is inside (a bottle in a tote); what is overhead (`ceiling`) still limits it."""
     import numpy as np
 
     best = None
@@ -418,7 +424,10 @@ def best_spot(grid: ContainerGrid, profiles: Iterable[Profile], rim_tolerance: f
         if not ok.any():
             reached(1)
             continue
-        ok &= rest + p.height <= grid.rim + rim_tolerance
+        fits = rest + p.height <= grid.rim + rim_tolerance
+        if above_rim:
+            fits |= grid.rim - (rest + p.base) >= ABOVE_RIM_INSIDE * (p.height - p.base)
+        ok &= fits
         if not ok.any():
             reached(2)
             continue
@@ -442,7 +451,8 @@ def best_spot(grid: ContainerGrid, profiles: Iterable[Profile], rim_tolerance: f
                 continue
         J, I = np.meshgrid(np.arange(nj) * step, np.arange(ni) * step, indexing="ij")
         off = np.hypot(I + pnx / 2 - grid.nx / 2, J + pnz / 2 - grid.nz / 2) * grid.res
-        score = np.where(ok, rest + (p.base + p.height) / 2 - off * 0.02, np.inf)
+        turned = POSE_COST * (1.0 - float(p.rot[1, 1])) if neat else 0.0
+        score = np.where(ok, rest + (p.base + p.height) / 2 - off * 0.02 + turned, np.inf)
         k = int(np.argmin(score))
         if best is None or score.flat[k] < best["score"] - 1e-9:
             jj, ii = divmod(k, ni)

@@ -283,6 +283,40 @@ def test_fill_puts_nothing_under_an_item_that_overhangs_the_floor(scene, tmp_pat
             assert not (-0.14 < x < 0.08 and y < under), (b.name, round(x, 3), round(y, 3))
 
 
+def _height(b):
+    lo, hi = _world_box(b)
+    return hi[1] - lo[1]
+
+
+def test_fill_neat_stands_a_tall_item_as_made(scene, tmp_path):
+    """A bottle-shaped box (20 cm tall, 6 cm wide) in a 25 cm deep bin stands with "neat"; "heap" lays it down."""
+    tall = _glb(tmp_path / "tall.glb", {"tall": ((0.06, 0.20, 0.06), (0, 0.10, 0))})
+    neat = scene.add_file(_glb(tmp_path / "a.glb", _drawer("a", 0.0, h=0.25)), name="a")
+    scene.fill(neat, [_Item(tall, "test/tall")])
+    assert _height(scene.placed()[-1]) > 0.19
+    heap = scene.add_file(_glb(tmp_path / "b.glb", _drawer("b", 0.6, h=0.25)), name="b")
+    scene.fill(heap, [_Item(tall, "test/tall")], arrange="heap")
+    assert _height(scene.placed()[-1]) < 0.07
+
+
+def test_fill_neat_lets_a_tall_item_stand_out_of_the_top(scene, tmp_path):
+    """A 25 cm item in an 18 cm deep bin, nothing overhead: it stands with 17 cm (more than 60%) inside. With a
+    height_limit at the rim, the rim is the top again and it lies."""
+    tall = _glb(tmp_path / "tall.glb", {"tall": ((0.06, 0.25, 0.06), (0, 0.125, 0))})
+    a = scene.add_file(_glb(tmp_path / "a.glb", _drawer("a", 0.0, h=0.18)), name="a")
+    scene.fill(a, [_Item(tall, "test/tall")])
+    assert _height(scene.placed()[-1]) > 0.24
+    b = scene.add_file(_glb(tmp_path / "b.glb", _drawer("b", 0.6, h=0.18)), name="b")
+    scene.fill(b, [_Item(tall, "test/tall")], height_limit=0.18)
+    assert _height(scene.placed()[-1]) < 0.07
+
+
+def test_fill_arrange_is_neat_or_heap(scene, tmp_path):
+    bin_ = scene.add_file(_glb(tmp_path / "a.glb", _drawer("a", 0.0)), name="a")
+    with pytest.raises(ValueError, match="arrange: 'neat' or 'heap'"):
+        scene.fill(bin_, _balls(tmp_path, 1), arrange="tidy")
+
+
 def test_helpers_bound_to_the_scene_axes_refuse_a_turned_holder(scene, tmp_path):
     cab = _glb(tmp_path / "cab.glb", {"shelf": ((0.6, 0.01, 0.4), (0, 1.0, 0))})
     turned = scene.add_file(cab, yaw_deg=90, name="turned")
