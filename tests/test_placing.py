@@ -311,6 +311,19 @@ def test_fill_neat_lets_a_tall_item_stand_out_of_the_top(scene, tmp_path):
     assert _height(scene.placed()[-1]) < 0.07
 
 
+def test_fill_neat_lays_an_item_only_on_the_floor(scene, tmp_path):
+    """A 25 cm item in an 18 cm deep bin, the rim its top: it cannot stand. On the bare floor it is laid down; over a
+    slab that covers the floor "neat" skips it, and "heap" lays it on the slab."""
+    tall = _glb(tmp_path / "tall.glb", {"tall": ((0.06, 0.25, 0.06), (0, 0.125, 0))})
+    slab = _glb(tmp_path / "slab.glb", {"slab": ((0.27, 0.04, 0.27), (0, 0.02, 0))})
+    placed = {}
+    for k, (name, under, arrange) in enumerate((("bare", 0, "neat"), ("neat", 1, "neat"), ("heap", 1, "heap"))):
+        bin_ = scene.add_file(_glb(tmp_path / f"{name}.glb", _drawer(name, 0.6 * k, h=0.18)), name=name)
+        assert scene.fill(bin_, [_Item(slab, "test/slab")] * under, height_limit=0.18).placed == under
+        placed[name] = scene.fill(bin_, [_Item(tall, "test/tall")], arrange=arrange, height_limit=0.18).placed
+    assert placed == {"bare": 1, "neat": 0, "heap": 1}
+
+
 def test_fill_arrange_is_neat_or_heap(scene, tmp_path):
     bin_ = scene.add_file(_glb(tmp_path / "a.glb", _drawer("a", 0.0)), name="a")
     with pytest.raises(ValueError, match="arrange: 'neat' or 'heap'"):

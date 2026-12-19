@@ -380,6 +380,7 @@ def item_profiles(pts, tris, res: float, yaws: int = 4) -> list[Profile]:
 
 
 POSE_COST = 0.15         # m of height: what a pose turned away from the one it was made in costs (fill(arrange="neat"))
+FLOOR_BAND = 0.02        # m: in fill(arrange="neat"), an object laid down rests this close to the container's floor
 ABOVE_RIM_INSIDE = 0.6   # share of its height an object standing out of the top keeps inside the container
 
 
@@ -400,7 +401,8 @@ def best_spot(grid: ContainerGrid, profiles: Iterable[Profile], rim_tolerance: f
     `ceiling`: per cell, the lowest fixed geometry overhead (inf where none); the object must stay `clearance`
     under it everywhere. `why` (a dict, filled when there is no spot): `"reason"`, the furthest test any pose passed
     (one of SKIP_REASONS, last ones furthest). `neat`: a pose turned away from the one the object was made in costs up
-    to POSE_COST of height, so a bottle or a carton stands unless standing does not fit. `above_rim`: an object may stand out of the top when at least ABOVE_RIM_INSIDE of
+    to POSE_COST of height, so a bottle or a carton stands unless standing does not fit; and it may only rest on the
+    container's floor (within FLOOR_BAND), never on other objects: a top-up item that cannot stand is skipped. `above_rim`: an object may stand out of the top when at least ABOVE_RIM_INSIDE of
     its height is inside (a bottle in a tote); what is overhead (`ceiling`) still limits it."""
     import numpy as np
 
@@ -452,6 +454,10 @@ def best_spot(grid: ContainerGrid, profiles: Iterable[Profile], rim_tolerance: f
         J, I = np.meshgrid(np.arange(nj) * step, np.arange(ni) * step, indexing="ij")
         off = np.hypot(I + pnx / 2 - grid.nx / 2, J + pnz / 2 - grid.nz / 2) * grid.res
         turned = POSE_COST * (1.0 - float(p.rot[1, 1])) if neat else 0.0
+        if neat and p.rot[1, 1] < 0.99:                                # turned: only on the floor, never on others
+            ok &= rest + p.base <= grid.floor + FLOOR_BAND
+            if not ok.any():
+                continue
         score = np.where(ok, rest + (p.base + p.height) / 2 - off * 0.02 + turned, np.inf)
         k = int(np.argmin(score))
         if best is None or score.flat[k] < best["score"] - 1e-9:
