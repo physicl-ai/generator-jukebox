@@ -266,6 +266,23 @@ def test_an_item_on_the_shelf_above_does_not_fill_the_shelf_below(scene, tmp_pat
     assert ys == [0.01] * 6 + [0.41] * 6, ys
 
 
+def test_fill_puts_nothing_under_an_item_that_overhangs_the_floor(scene, tmp_path):
+    """A plank resting on a block at one end overhangs the bin's floor at the other: the map holds one height per
+    cell, so the space under the overhang is closed. Left open, fill() put items there, through the plank (18 Dec
+    2026: bananas started 5 cm inside jars resting half on a lying carton in a grocery tote, then blew out of it)."""
+    bin_ = scene.add_file(_glb(tmp_path / "bin.glb", _drawer("bin", 0.0, w=0.30, d=0.30, h=0.20)), name="bin")
+    block = _Item(_glb(tmp_path / "block.glb", {"block": ((0.08, 0.06, 0.28), (0, 0.03, 0))}), "test/block")
+    plank = _Item(_glb(tmp_path / "plank.glb", {"plank": ((0.22, 0.02, 0.28), (0, 0.01, 0))}), "test/plank")
+    assert scene.stack(bin_, [block], at=(-0.10, 0.0)).placed == 1
+    assert scene.stack(bin_, [plank], at=(-0.03, 0.0)).placed == 1    # on the block, 14 cm over the floor beyond it
+    scene.fill(bin_, _balls(tmp_path, 40))
+    under = 0.008 + 0.06                                              # the plank's underside (floor top + block)
+    for b in scene.placed():
+        if b.name.startswith("ball"):
+            x, y = b.pose[0, 3], b.pose[1, 3]
+            assert not (-0.14 < x < 0.08 and y < under), (b.name, round(x, 3), round(y, 3))
+
+
 def test_helpers_bound_to_the_scene_axes_refuse_a_turned_holder(scene, tmp_path):
     cab = _glb(tmp_path / "cab.glb", {"shelf": ((0.6, 0.01, 0.4), (0, 1.0, 0))})
     turned = scene.add_file(cab, yaw_deg=90, name="turned")

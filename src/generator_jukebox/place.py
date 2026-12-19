@@ -674,6 +674,10 @@ class Scene:
         on = (bot <= under + 0.03) & (top > under)
         if on.any():
             on |= np.isneginf(under)                                  # and, standing on it, over its gaps (deck boards)
+            # and where it overhangs this map's surface (a jar half on a lying carton, half over the floor): the map
+            # holds one height per cell, so the space under the overhang is closed; left open, a later item is put
+            # there, through the overhang (18 Dec 2026: bananas started 5 cm inside jars in a grocery tote)
+            on |= top > under
         np.maximum.at(grid.surface, (j[on], i[on]), top[on])
 
     def _occupy(self, holder: Body, body: Body, grid=None, spot=None) -> None:
