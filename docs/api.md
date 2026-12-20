@@ -344,7 +344,9 @@ Each returns a `Report` (`placed`, `skipped`, `notes`). They place against the c
 What a placing helper did, returned by each of them: `policy` (the helper's name), `placed` and `skipped`
 (how many items), `notes` (one line per skipped item or remark: why), `seconds` (wall time of the call), `on`
 (the holder it placed on or in). `kept`: None until a `check()`, then how many of the `placed` items are still
-in the scene (check(remove=True) takes out those that fail). `Scene.reports` keeps them all, in order.
+in the scene (check(remove=True) takes out those that fail). `covered` and `filled` (fill() only): the share of
+the container's floor under an item, and of the room up to its top, after the call; a skip with the floor far
+from covered means gaps between items, not a full container. `Scene.reports` keeps them all, in order.
 
 ### `Scene.fill(container: Body, items: Iterable['Instance'], part=None, max_items: int | None = None, height_limit: float | None = None, turns: int = 4, stop_after_misses: int | None = None, min_support: float = 0.0, region: dict | None = None, rotations: str | None = None, inset: float = 0.0, heap: str | float = 'piled', arrange: str = 'neat') -> Report`
 
@@ -368,7 +370,8 @@ look, a bin to pick from). Items keep clear of the rest of the scene: the
 holder's other parts when `part` selects some (a dispenser's magazine over its discharged pallet), every other
 fixed thing (a shelf overhead, rollers poking through the floor) and objects other helpers placed, on any
 holder (items rest on what stands in the container, stay under what is over it). Several calls fill the same
-container further.
+container further. Where several spots or poses are equally good (which corner or wall first, which way round),
+the scene's seed picks one: the same seed, the same arrangement; another seed, another one.
 
 ### `Scene.pour(holder: Body, items: Iterable['Instance'], region=None, part=None, drop_height: float = 0.3, spread: float | None = None, batch: int = 1, orientation: str = 'random', tumble: float = 0.0, seconds: float = 3.0, height_limit: float | None = None, timestep: float = 0.002, density: float | None = None, friction: float | None = None, rolling: float | None = None, jostle: float = 1.5) -> Report`
 
