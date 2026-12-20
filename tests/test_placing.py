@@ -350,6 +350,30 @@ def test_a_box_region_of_a_one_mesh_holder_has_the_rest_of_it_as_ceiling(scene, 
     assert scene.fill(holder, [short], part=tray, height_limit=0.5).placed == 1
 
 
+def test_a_box_region_over_a_corner_of_a_floor_made_of_big_triangles(scene, tmp_path):
+    """part=box() over one corner of a slab whose top is two triangles spanning it all (a room's floor): the corner
+    is that corner of the slab, cut from its triangles, not "no triangle inside" because no triangle's centre is in
+    it; the rest of the slab is not a ceiling over it. fill() piles two blocks there, inside the corner."""
+    import trimesh
+
+    from generator_jukebox.place import box
+
+    sc = trimesh.Scene()
+    sc.add_geometry(trimesh.creation.box(extents=(2.0, 0.02, 2.0)).apply_translation((0, -0.01, 0)), node_name="floor",
+                    geom_name="floor")
+    sc.export(tmp_path / "floor.glb")
+    floor = scene.add_file(tmp_path / "floor.glb", name="floor")
+    corner = box((0.7, -0.05, 0.7), (0.9, 0.3, 0.9))                         # 20 x 20 cm, far from every centre
+    pts, tris = floor.mesh(corner)
+    assert len(tris) and np.allclose(pts[:, [0, 2]].min(0), 0.7) and np.allclose(pts[:, [0, 2]].max(0), 0.9)
+    blocks = [_Item(_glb(tmp_path / f"b{k}.glb", {"b": ((0.15, 0.1, 0.15), (0, 0.05, 0))}), f"test/b{k}") for k in range(2)]
+    r = scene.fill(floor, blocks, part=corner, height_limit=0.25)
+    assert r.placed == 2, r.notes
+    for b in scene.bodies[-2:]:                                              # inside it, to a grid cell
+        lo, hi = b.mesh()[0].min(0), b.mesh()[0].max(0)
+        assert min(lo[0], lo[2]) >= 0.7 - scene.res and max(hi[0], hi[2]) <= 0.9 + scene.res
+
+
 @pytest.mark.parametrize("mode", [dict(physics=False), dict(colliders="approximations")])
 def test_the_stage_given_to_to_stage_is_the_one_saved(scene, tmp_path, mode):
     """A stage written without physics (or with PhysX's approximations) is still the scene's stage: save() writes it,

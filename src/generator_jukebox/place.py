@@ -119,32 +119,84 @@ class Body:
 
 @dataclass(frozen=True)
 class Region:
-    """A box in a body's own frame (registry convention: Y up, metres): `part=box(lo, hi)` selects the triangles
-    whose centre lies inside it. Picks "the drawer" or "the basin" of a model by where it is, not by its names."""
+    """A box in a body's own frame (registry convention: Y up, metres): `part=box(lo, hi)` selects the body's
+    geometry inside it, its triangles cut at the box's faces, so a corner of a floor slab made of two large
+    triangles is that corner. Picks "the drawer" or "the basin" of a model by where it is, not by its names."""
     lo: tuple[float, float, float]
     hi: tuple[float, float, float]
 
     def crop(self, body: "Body", world: bool = True, visual: bool = False, outside: bool = False):
-        """The body's triangles inside the box; with `outside`, the others (the rest of the body: what can be a
-        ceiling over the region)."""
-        import numpy as np
-
+        """The body's geometry inside the box, its triangles cut at the box's faces; with `outside`, the rest of
+        the body (what can be a ceiling over the region)."""
         pts, tris = body.mesh(world=False, visual=visual)
-        c = pts[tris].mean(1)
-        keep = np.all((c >= np.asarray(self.lo)) & (c <= np.asarray(self.hi)), axis=1)
-        if outside:
-            keep = ~keep
-        if not keep.any():
+        (pi, ti), (po, to) = _clip_box(pts, tris, self.lo, self.hi)
+        p, t = (po, to) if outside else (pi, ti)
+        if not len(t):
             raise ValueError(f"{body.name}: no triangle {'outside' if outside else 'inside'} {self}")
-        used, inv = np.unique(tris[keep], return_inverse=True)
-        p, t = pts[used], inv.reshape(-1, 3)
         if world:
             p = p @ body.pose[:3, :3].T + body.pose[:3, 3]
         return p, t
 
+    def touches(self, pts, tris) -> bool:
+        """Whether any of these triangles (the body's own frame) has a piece inside the box."""
+        return len(_clip_box(pts, tris, self.lo, self.hi, outside=False)[0][1]) > 0
+
+
+def _clip_box(pts, tris, lo, hi, outside: bool = True):
+    """Triangles cut at the faces of the box lo..hi: ((points, triangles) inside, (points, triangles) outside;
+    the second empty when not `outside`). Triangles wholly inside or wholly beyond one face are kept as they are;
+    the others are cut face by face (each piece a convex polygon, fanned back into triangles)."""
+    import numpy as np
+
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    tris = np.asarray(tris)
+    T = np.asarray(pts, float)[tris]                                     # (n, 3, 3)
+    inside = np.all((T >= lo) & (T <= hi), axis=(1, 2))
+    beyond = np.any(np.all(T < lo, axis=1) | np.all(T > hi, axis=1), axis=1)
+    cut = ~inside & ~beyond
+    pieces_in, pieces_out = [T[inside]], [T[beyond]] if outside else []
+    planes = [(a, 1.0, lo[a]) for a in range(3)] + [(a, -1.0, hi[a]) for a in range(3)]   # keep sign*(x-v) >= 0
+
+    def split(poly, a, sg, v):
+        d = sg * (poly[:, a] - v)
+        keep, rest = [], []
+        for k in range(len(poly)):
+            p, q, dp, dq = poly[k], poly[(k + 1) % len(poly)], d[k], d[(k + 1) % len(poly)]
+            (keep if dp >= 0 else rest).append(p)
+            if (dp >= 0) != (dq >= 0):
+                x = p + (q - p) * (dp / (dp - dq))
+                keep.append(x)
+                rest.append(x)
+        return np.array(keep), np.array(rest)
+
+    def fan(poly):
+        return [np.stack([poly[0], poly[k], poly[k + 1]]) for k in range(1, len(poly) - 1)] if len(poly) >= 3 else []
+
+    for tri in T[cut]:
+        poly = tri
+        for a, sg, v in planes:
+            poly, rest = split(poly, a, sg, v)
+            if outside:
+                pieces_out.extend(fan(rest))
+            if len(poly) < 3:
+                break
+        pieces_in.extend(fan(poly))
+
+    def mesh(pieces):
+        P = np.concatenate([np.asarray(x).reshape(-1, 3, 3) for x in pieces]) if pieces else np.zeros((0, 3, 3))
+        if not len(P):
+            return np.zeros((0, 3)), np.zeros((0, 3), int)
+        a, b, c = P[:, 0], P[:, 1], P[:, 2]
+        P = P[np.linalg.norm(np.cross(b - a, c - a), axis=1) > 1e-12]  # no slivers left by a cut along an edge
+        used, inv = np.unique(P.reshape(-1, 3), axis=0, return_inverse=True)
+        return used, inv.reshape(-1, 3)
+
+    return mesh(pieces_in), mesh(pieces_out)
+
 
 def box(lo, hi) -> Region:
-    """A region for `part=`: the triangles of a body inside the box from `lo` to `hi` (its own frame, Y up, metres)."""
+    """A region for `part=`: a body's geometry inside the box from `lo` to `hi` (its own frame, Y up, metres), its
+    triangles cut at the box's faces."""
     return Region(tuple(map(float, lo)), tuple(map(float, hi)))
 
 
@@ -740,7 +792,8 @@ class Scene:
             self._cells[body.uid] = (key, cells)
         return self._cells[body.uid][1]
 
-    def _fixed_columns(self, r: float, x0: float, z0: float, floor, upto: float, keep=None, rise: float = 0.003):
+    def _fixed_columns(self, r: float, x0: float, z0: float, floor, upto: float, keep=None, rise: float = 0.003,
+                       cut=None):
         """The scene's fixed geometry over a window of cells (corner x0, z0, `floor` the support's height per cell):
         per cell, the lowest fixed thing above the support (`ceil`) and the top of a fixed thing that stands on or
         through the support there (`solid`: a riser, a box set on a table, a wall; -inf elsewhere), the cell being
@@ -748,7 +801,8 @@ class Scene:
         ray coming down would: in, out, in... so a closed box is solid and the space under a shelf is free.
         `keep`: a mask over the map's triangles (the others left out: a container's own walls). `rise`: what stands
         on the support no higher than this above it (a roller poking through a tote's floor) is in `solid` only, not
-        a ceiling."""
+        a ceiling. `cut` = (body uid, its inverse pose, a box() region): that body's samples inside the box are left
+        out (the region fill() packs, whatever the size of the triangles it is cut from)."""
         import numpy as np
 
         nz, nx = floor.shape
@@ -759,6 +813,13 @@ class Scene:
         lowest = float(floor[fin].min())
         fm = self._fixed_map()
         s = fm.samples(r, (x0, x0 + nx * r), (z0, z0 + nz * r), (lowest - 0.01, upto), keep=keep, with_tag=True)
+        if cut is not None and len(s):
+            uid, inv, box_ = cut
+            own = (s[:, 3].astype(np.int64) // 4096) == uid
+            q = s[own, :3] @ inv[:3, :3].T + inv[:3, 3]
+            drop = np.zeros(len(s), bool)
+            drop[own] = np.all((q >= np.asarray(box_.lo) - 1e-6) & (q <= np.asarray(box_.hi) + 1e-6), axis=1)
+            s = s[~drop]
         if not len(s):
             return ceil, solid
         i, j = np.floor((s[:, 0] - x0) / r).astype(int), np.floor((s[:, 2] - z0) / r).astype(int)
@@ -923,15 +984,13 @@ class Scene:
     @staticmethod
     def _part_indices(body: Body, part) -> list[int]:
         """The indices in body.parts that `part` selects (a name prefix, a predicate, indices, or a box() region:
-        the parts with a triangle centre inside it)."""
+        the parts with a piece of a triangle inside it)."""
         import numpy as np
 
         if isinstance(part, (set, frozenset, list, tuple)):
             return list(part)
         if isinstance(part, Region):
-            lo, hi = np.array(part.lo), np.array(part.hi)
-            return [i for i, (_, p, t) in enumerate(body.parts)
-                    if len(t) and np.any(np.all((p[t].mean(1) >= lo) & (p[t].mean(1) <= hi), axis=1))]
+            return [i for i, (_, p, t) in enumerate(body.parts) if len(t) and part.touches(p, t)]
         return [i for i, (n, _, _) in enumerate(body.parts) if part is None or (part(n) if callable(part) else n.startswith(part))]
 
     def _item(self, inst: "Instance", turns: int = 4):
@@ -1634,16 +1693,15 @@ class Scene:
         base = np.where(inside, grid.top, -np.inf)
         fm = self._fixed_map()
         keep = fm.uid != holder.uid                                     # the holder's other parts stay
+        cut = None
         if part is not None:
-            if isinstance(part, Region):
-                inv = np.linalg.inv(holder.pose)
-                c = fm.T.mean(1) @ inv[:3, :3].T + inv[:3, 3]
-                out = ~np.all((c >= np.asarray(part.lo)) & (c <= np.asarray(part.hi)), axis=1)
-                keep |= (fm.uid == holder.uid) & out
+            if isinstance(part, Region):                                # the holder outside the box: its samples
+                keep |= fm.uid == holder.uid                            # inside the box are dropped (a big
+                cut = (holder.uid, np.linalg.inv(holder.pose), part)    # triangle is cut there, not kept whole)
             else:
                 keep |= (fm.uid == holder.uid) & ~np.isin(fm.part, self._part_indices(holder, part))
         upto = float(grid.rim) + 0.05
-        ceil, solid = self._fixed_columns(grid.res, grid.x0, grid.z0, base, upto, keep=keep, rise=rise)
+        ceil, solid = self._fixed_columns(grid.res, grid.x0, grid.z0, base, upto, keep=keep, rise=rise, cut=cut)
         raised = np.where(inside & (solid > surf), solid, surf)
         mine = {m[0].uid for m in self._marks.get(holder.uid, (None, []))[1]}   # already in its grid
         for b in self.bodies if placed else ():

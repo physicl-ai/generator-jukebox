@@ -278,14 +278,16 @@ colliders (the geometry the physics sees) when it has them, so placing agrees wi
 
 *function, `generator_jukebox.place`*
 
-A region for `part=`: the triangles of a body inside the box from `lo` to `hi` (its own frame, Y up, metres).
+A region for `part=`: a body's geometry inside the box from `lo` to `hi` (its own frame, Y up, metres), its
+triangles cut at the box's faces.
 
 ### `Region`
 
 *class, `generator_jukebox.place`*
 
-A box in a body's own frame (registry convention: Y up, metres): `part=box(lo, hi)` selects the triangles
-whose centre lies inside it. Picks "the drawer" or "the basin" of a model by where it is, not by its names.
+A box in a body's own frame (registry convention: Y up, metres): `part=box(lo, hi)` selects the body's
+geometry inside it, its triangles cut at the box's faces, so a corner of a floor slab made of two large
+triangles is that corner. Picks "the drawer" or "the basin" of a model by where it is, not by its names.
 
 ### `Scene.placed() -> list[Body]`
 
