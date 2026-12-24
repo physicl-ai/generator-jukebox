@@ -1,7 +1,7 @@
 """Inside drawers: forks and knives sorted into the compartments of a cutlery organiser in an open drawer.
 
 Introduces: compartments() to find the pockets of a tray, then fill() each; add_boxes.
-Builds on: 2_helpers/04_fill_sink_part.py.
+Builds on: 2_helpers/02_fill_tote.py.
 
 The drawer is picked by the cabinet generator's own part names and its height; the compartments are found from
 the tray's walls.
