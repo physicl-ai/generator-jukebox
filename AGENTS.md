@@ -65,7 +65,12 @@ Step 4 above is for a person trying the package. An agent builds the scene the u
 from the closest example and [docs/helpers.md](docs/helpers.md), run in the scene's own folder (below). First
 complete the request into a brief: every element a real instance of the setting has, including those the request
 implies without naming them (the totes a rack is loaded with), their counts and real-world sizes; no positions in
-words. Say its assumptions in the report. A generator whose parameter range (`describe()`: `min`, `max`) does not
+words. A short request gets an enriched brief: when it gives no counts, fill level or variety, choose what makes
+the scene look like a good photo of a real one (a delivered grocery tote full to its rim, a dozen kinds) and write it
+as targets; ask for more items than a holder takes, and check the targets from the helper reports before the first
+render (a `fill()` that skipped nothing has not filled its container; objects that moved far in `settle()` have
+toppled; the distinct kinds placed, not drawn, reach the variety target: the script draws enough kinds and gives
+each one item early, so a full holder skips repeats, not kinds). Say its assumptions and targets in the report. A generator whose parameter range (`describe()`: `min`, `max`) does not
 reach the size the brief needs cannot make that element: look for another before shrinking the brief, and confirm
 the size with `pc.dimensions(slug, params=...)` at the value used, since one size parameter may scale every dimension.
 
