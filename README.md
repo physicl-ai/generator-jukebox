@@ -368,6 +368,15 @@ on PhysX when started with Isaac Sim's python, on MuJoCo elsewhere (`engine_here
 than expected pass `check()`. The images are the saved scenes at the default seed (`tools/stage_checks/render_stage.py`);
 the counts are the objects that passed `check()`.
 
+The seed is what turns one script into many scenes. In most examples it draws other variations of the same objects.
+Where it changes more (the holder, which objects, how many, how they are arranged), the docstring says what in a
+`Varies with the seed:` line: [`2_helpers/03_fill_shipping_box.py`](examples/2_helpers/03_fill_shipping_box.py),
+[`2_helpers/04_pour_bin.py`](examples/2_helpers/04_pour_bin.py),
+[`2_helpers/05_stack.py`](examples/2_helpers/05_stack.py),
+[`3_composing/03_packed_tote.py`](examples/3_composing/03_packed_tote.py) and
+[`4_scenes/03_fridge_variations.py`](examples/4_scenes/03_fridge_variations.py), whose images show several seeds of the
+same script: everything in the fridge changes with it.
+
 ### `examples/1_basics/`
 
 | | |
@@ -382,15 +391,14 @@ the counts are the objects that passed `check()`.
 |---|---|
 | <img src="docs/images/examples/2_helpers__01_scatter_distractors.jpg" width="300"> | **[`01_scatter_distractors.py`](examples/2_helpers/01_scatter_distractors.py)**: `scatter()` around a target: a bowl, an apple to put in it, distractors in their own region. 6 items. |
 | <img src="docs/images/examples/2_helpers__02_fill_tote.jpg" width="300"> | **[`02_fill_tote.py`](examples/2_helpers/02_fill_tote.py)**: `fill()`: a warehouse tote, its inside found from its geometry, packed with mixed groceries; the tote then `release()`d. 32 items. |
-| <img src="docs/images/examples/2_helpers__03_fill_identical_parts.jpg" width="300"> | **[`03_fill_identical_parts.py`](examples/2_helpers/03_fill_identical_parts.py)**: `fill()` with one part many times: a bin of M10 hex bolts. 161 bolts. |
-| <img src="docs/images/examples/2_helpers__04_fill_sink_part.jpg" width="300"> | **[`04_fill_sink_part.py`](examples/2_helpers/04_fill_sink_part.py)**: `fill(part=)`: dishes in a kitchen sink's basin, picked by the generator's part names, not the faucet. 6 items. |
-| <img src="docs/images/examples/2_helpers__05_stack.jpg" width="300"> | **[`05_stack.py`](examples/2_helpers/05_stack.py)**: `stack()` at a spot: plates, nested bowls, a tower of juice bricks on a counter. 10 items. |
+| <img src="docs/images/examples/2_helpers__03_fill_shipping_box.jpg" width="300"> | **[`03_fill_shipping_box.py`](examples/2_helpers/03_fill_shipping_box.py)**: `fill()` with mixed shapes in one call: bottles and small closed boxes packed in an open shipping box, nothing above the rim so it can close; the report says how much of the floor is covered and how high the load reaches. The seed changes the box, the bottles and the small boxes. 4 seeds shown. |
+| <img src="docs/images/examples/2_helpers__04_pour_bin.jpg" width="300"> | **[`04_pour_bin.py`](examples/2_helpers/04_pour_bin.py)**: `pour()`: screws and bolts poured into a tote by physics, any pose: a loose pile in the middle or a scatter all over the floor. The seed changes the tote, the fasteners, how many (40 to 250) and how wide the pour is. 4 seeds shown. |
+| <img src="docs/images/examples/2_helpers__05_stack.jpg" width="300"> | **[`05_stack.py`](examples/2_helpers/05_stack.py)**: `stack()` at a spot: plates, nested bowls, and drinks in open cardboard trays, each tray resting on the bottles below, then filled. The seed changes the drink and the number of trays. 4 seeds shown. |
 | <img src="docs/images/examples/2_helpers__06_palletize.jpg" width="300"> | **[`06_palletize.py`](examples/2_helpers/06_palletize.py)**: `palletize()`: mixed cardboard boxes in flat layers, biggest first. 27 boxes. |
 | <img src="docs/images/examples/2_helpers__07_compartments_drawer.jpg" width="300"> | **[`07_compartments_drawer.py`](examples/2_helpers/07_compartments_drawer.py)**: `compartments()` then `fill()` each: forks and knives sorted in a cutlery organiser, in an open drawer. 20 items. |
 | <img src="docs/images/examples/2_helpers__08_slots_dishwasher.jpg" width="300"> | **[`08_slots_dishwasher.py`](examples/2_helpers/08_slots_dishwasher.py)**: `slots()`: plates upright in a dishwasher's lower rack, found from its wires; glasses upside down on the upper rack. 21 items. |
 | <img src="docs/images/examples/2_helpers__09_stack_scatter_rows_fridge.jpg" width="200"> | **[`09_stack_scatter_rows_fridge.py`](examples/2_helpers/09_stack_scatter_rows_fridge.py)**: `shelves()`, `stack()` and `rows()` on one shelf: a column of lidded boxes, a grocery on top of it, lanes around it; door bins in lanes, crisper drawers filled loose. 173 items. |
 | <img src="docs/images/examples/2_helpers__10_hang_workbench.jpg" width="300"> | **[`10_hang_workbench.py`](examples/2_helpers/10_hang_workbench.py)**: `hang()`: hand tools on a workbench's pegboard, drills and clamps scattered on its worktop and shelf. 22 items. |
-| <img src="docs/images/examples/2_helpers__11_pour_heap.jpg" width="300"> | **[`11_pour_heap.py`](examples/2_helpers/11_pour_heap.py)**: `pour()`: screws and bolts tipped out onto a table, a heap made by physics, any pose. 40 parts. |
 
 ### `examples/3_composing/`: your layout, the helpers' filling
 
@@ -398,6 +406,7 @@ the counts are the objects that passed `check()`.
 |---|---|
 | <img src="docs/images/examples/3_composing__01_letter_cups.jpg" width="300"> | **[`01_letter_cups.py`](examples/3_composing/01_letter_cups.py)**: 26 cups placed by the script on two arcs, each filled with its magnetic letter in 8 finishes, then released so a robot can lift one. `python 01_letter_cups.py 7 0.7`: cups a Franka can grip. 199 letters. |
 | <img src="docs/images/examples/3_composing__02_bins_from_registry.jpg" width="300"> | **[`02_bins_from_registry.py`](examples/3_composing/02_bins_from_registry.py)**: five bins on an arc, their contents chosen by catalogue queries: fruit (`--theme fruit`), standard fasteners (`parts`), drinks (`drinks`). 48 items (fruit). |
+| <img src="docs/images/examples/3_composing__03_packed_tote.jpg" width="300"> | **[`03_packed_tote.py`](examples/3_composing/03_packed_tote.py)**: a grocery tote packed to its rim as brought home from the shop, in the order a person packs: the tallest item against a wall, a low layer of filler, tall items standing on it, filler around them, produce on top. Several `fill()` calls in a row. The seed changes the items and their designs, the tote's size and colour, and the table's length. 4 seeds shown. |
 
 ### `examples/4_scenes/`: whole cells
 
@@ -405,6 +414,7 @@ the counts are the objects that passed `check()`.
 |---|---|
 | <img src="docs/images/examples/4_scenes__01_goods_to_person.jpg" width="300"> | **[`01_goods_to_person.py`](examples/4_scenes/01_goods_to_person.py)**: three robotic storage pods, their front bins packed with e-commerce items under the bin above, a conveyor line along their fronts. 440 items. |
 | <img src="docs/images/examples/4_scenes__02_conveyor_line_fasteners.jpg" width="300"> | **[`02_conveyor_line.py`](examples/4_scenes/02_conveyor_line.py)**: a pick-and-pack line using most of the helpers: a loaded pallet at the infeed, order totes along the line, two pick stations with products in rows, a packing bench, a pallet dispenser. `--products groceries` (default, 534 items) or `--products fasteners` (3,707 parts, shown). |
+| <img src="docs/images/examples/4_scenes__03_fridge_variations.jpg" width="600"> | **[`03_fridge_variations.py`](examples/4_scenes/03_fridge_variations.py)**: a family of packed fridges from one script. The seed draws the fridge itself (one door or French doors, hinge side, size, colour, shelves, door bins, drawers, freezer) and a different set of products (dairy, deli, leftovers, jars, drinks, fruit and vegetables), requested once as a shared pool; `shelves()`, `stack()`, `rows()` and `fill()` find the new geometry each time and fill every shelf, bin and drawer. Placed and checked with the doors closed; shown open by a labelled step outside generator-jukebox (the doors and their items turned by the script, then checked again). 16 seeds shown. |
 
 `tools/stage_checks/` has the tools for a saved stage: a MuJoCo physics check, the Blender render behind these images,
 and a runner for all examples ([docs/stage-tools.md](docs/stage-tools.md)).

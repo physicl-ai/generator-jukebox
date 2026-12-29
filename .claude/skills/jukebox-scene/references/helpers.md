@@ -108,12 +108,12 @@ generator's naming: say so in the script.
 
 ## Recipes (from `examples/`)
 
-**Fill a container** (`2_helpers/02_fill_tote.py`, `2_helpers/03_fill_identical_parts.py`):
+**Fill a container** (`2_helpers/02_fill_tote.py`, `2_helpers/03_fill_shipping_box.py`):
 
 ```python
 tote = scene.add(pc.instance("containers/packaging/tote", preset="yellow-inbound-tote", seed=SEED))
 scene.fill(tote, groceries)                 # each where it rests lowest, on the floor or on what is there
-scene.fill(bin_, [bolt] * 160)              # the same object 160 times: one request
+scene.fill(box, bottles + smalls, min_support=0.4, height_limit=rim)   # mixed shapes; boxes on flat tops only
 ```
 
 `fill` options: `max_items`, `stop_after_misses` (stop early when items stop fitting), `rotations="standing"` (long
@@ -125,8 +125,8 @@ to a level top set from its own floor and walls: `heap="neat"`, `"piled"` (the d
 number of item heights. Ask for more items than it holds: `check(remove=True)` takes away what does not stay (on a
 raked six-bin table: about 1%, 3% and 15% of what was placed).
 
-**Part of a holder** (`2_helpers/04_fill_sink_part.py`): `scene.fill(sink, dishes, part=lambda n: n.startswith(("Basin shell",
-"Perforated basket")))`: the basin, not the faucet.
+**Part of a holder** (`2_helpers/08_slots_dishwasher.py`, `2_helpers/09_stack_scatter_rows_fridge.py`):
+`scene.fill(fridge, produce, part=lambda n: "-drawer_0_0_" in n)`: one crisper drawer, not the whole fridge.
 
 **Compartments** (`2_helpers/07_compartments_drawer.py`):
 
@@ -153,7 +153,9 @@ scene.scatter(table, [bowl], region=(0.12, 0.30, -0.15, 0.15))
 scene.scatter(table, [apple] + distractors, region=(-0.38, 0.05, -0.22, 0.22), gap=0.04)
 ```
 
-**Stacks** (`2_helpers/05_stack.py`, `from_photo/01_boxes_against_wall.py`): `scene.stack(counter, plates, at=(-0.25, 0.0))`.
+**Stacks** (`2_helpers/05_stack.py`, `from_photo/01_boxes_against_wall.py`): `scene.stack(counter, plates, at=(-0.27, 0.0))`.
+Tall drinks in layers: `scene.stack(counter, [tray], at=...)`, then `scene.fill(scene.placed()[-1], drinks, height_limit=...)`
+(world height, over the tray's rim), again for the next tray, which rests on the drinks below.
 One object at an exact spot, turned: `scene.stack(table, [fork], at=(x, z), yaw_deg=180)` (about the vertical, from
 as made, the same turn as `add(yaw_deg=)`; the turned footprint is centred on `at`). Which way a generator's object
 points as made is not in `describe()`: place one, look at the render, then set the angle.
@@ -177,7 +179,7 @@ Items without a hole, an open gap or a head to hang by are skipped with the reas
 `settle()`, `check()` tests hung tools like everything else; `scene.hang_check()` says only which stayed on their
 hooks.
 
-**Poured heap** (`2_helpers/11_pour_heap.py`, `from_photo/03_poured.py`): `scene.pour(table, parts, spread=0.05, batch=8)`. Physics runs
+**Poured heap** (`2_helpers/04_pour_bin.py`, `from_photo/03_poured.py`): `scene.pour(tote, parts, batch=8)`. Physics runs
 during placing (MuJoCo); an item that ends off the holder is skipped. `spread` makes a tighter pile, `orientation=
 "upright"` keeps items as made, `jostle` shakes each batch so balanced items fall.
 

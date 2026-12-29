@@ -205,7 +205,9 @@ class Report:
     """What a placing helper did, returned by each of them: `policy` (the helper's name), `placed` and `skipped`
     (how many items), `notes` (one line per skipped item or remark: why), `seconds` (wall time of the call), `on`
     (the holder it placed on or in). `kept`: None until a `check()`, then how many of the `placed` items are still
-    in the scene (check(remove=True) takes out those that fail). `Scene.reports` keeps them all, in order."""
+    in the scene (check(remove=True) takes out those that fail). `covered` and `filled` (fill() only): the share of
+    the container's floor under an item, and of the room up to its top, after the call; a skip with the floor far
+    from covered means gaps between items, not a full container. `Scene.reports` keeps them all, in order."""
 
     policy: str
     placed: int
@@ -214,6 +216,24 @@ class Report:
     seconds: float = 0.0          # wall time of the call (includes making and downloading the objects it placed)
     on: str | None = None
     kept: int | None = None
+    covered: float | None = None  # fill(): share of the container's floor under an item, after this call
+    filled: float | None = None   # fill(): share of the room between the floor and the rim (or height_limit) taken
+
+
+def _coverage(grid) -> tuple[float | None, float | None]:
+    """fill()'s measure of a container: the share of its floor under an item, and the share of the room between the
+    floor and its top (rim or height_limit) under the items' tops. Both from the height map: (None, None) without a
+    floor."""
+    import numpy as np
+
+    e, s = grid.empty, grid.surface
+    fl = np.isfinite(e) & (e <= grid.floor + 0.01)
+    if not fl.any():
+        return None, None
+    room = np.clip(grid.rim - e[fl], 0, None)
+    taken = np.clip(np.minimum(s[fl], grid.rim) - e[fl], 0, None)
+    return (float(((s > e + 0.002) & fl).sum() / fl.sum()),
+            float(taken.sum() / room.sum()) if room.sum() > 0 else None)
 
 
 def _pose(position=(0.0, 0.0, 0.0), yaw_deg: float = 0.0, rot=None):
@@ -488,6 +508,7 @@ class Scene:
         self._fixed_key: Any = None
         self.timing: dict[str, float] = {}   # seconds per method (profiling)
         self._profiles: dict[Any, list[pack.Profile]] = {}
+        self._samples: collections.OrderedDict = collections.OrderedDict()   # mesh samples by content (_mesh_samples)
         self._fetchers: list[_Fetcher] = []                            # items' files fetched ahead (_ahead), innermost last
 
     # -- things in the scene -------------------------------------------------------------------------------------
@@ -1071,7 +1092,7 @@ class Scene:
     def fill(self, container: Body, items: Iterable["Instance"], part=None, max_items: int | None = None,
              height_limit: float | None = None, turns: int = 4, stop_after_misses: int | None = None,
              min_support: float = 0.0, region: dict | None = None, rotations: str | None = None,
-             inset: float = 0.0, heap: str | float = "piled") -> Report:
+             inset: float = 0.0, heap: str | float = "piled", arrange: str = "neat") -> Report:
         """Pack items into a container (or one of its parts): each where its middle rests lowest, nearer the wall
         among equals; items that don't fit are skipped. `height_limit` (world y) replaces the rim, for open
         supports such as a pallet. `min_support`: share of each footprint that must rest on something (0.4 for
@@ -1083,11 +1104,15 @@ class Scene:
         cutlery in a basket) or "flat" (shortest axis up, on its largest face: books, flat boxes; with `min_support`
         0.4, a flat item that finds no room on the floor rests on the ones there) instead of the packer's own poses.
         `inset` (with `height_limit`, an open support such as a wire rack): keep objects that far inside the
-        support's outline. Items keep clear of the rest of the scene: the
+        support's outline. `arrange`: "neat" (packed as a person packs: each item standing as it was made, a bottle
+        or a carton upright, another pose only where that one does not fit; with no `height_limit` or `region`, a
+        tall item may stand out of the top with 60% of it inside, under whatever is overhead) or "heap" (each item in whichever pose rests lowest, inside the rim: a poured
+        look, a bin to pick from). Items keep clear of the rest of the scene: the
         holder's other parts when `part` selects some (a dispenser's magazine over its discharged pallet), every other
         fixed thing (a shelf overhead, rollers poking through the floor) and objects other helpers placed, on any
         holder (items rest on what stands in the container, stay under what is over it). Several calls fill the same
-        container further."""
+        container further. Where several spots or poses are equally good (which corner or wall first, which way round),
+        the scene's seed picks one: the same seed, the same arrangement; another seed, another one."""
         limit = height_limit
         if region is not None and limit is None:
             items = list(items)
@@ -1131,14 +1156,20 @@ class Scene:
                       "fill() packs between walls: line items up on an open-sided support with shelves() and rows(); "
                       "or a container mostly outside the part selected", where,
                       round(100 * area / foot) if foot else 0)
+        if arrange not in ("neat", "heap"):
+            raise ValueError(f"arrange: 'neat' or 'heap', not {arrange!r}")
+        neat = arrange == "neat"
         placed = skipped = misses = 0
+        if getattr(grid, "empty", None) is None:                     # the container as it was before any fill()
+            grid.empty = grid.surface.copy()
         reasons: dict[str, int] = {}
         for inst in items:
             if max_items is not None and placed >= max_items or (stop_after_misses and misses >= stop_after_misses):
                 break
             profs = self._oriented(inst, rotations) if rotations else self._item(inst, turns)
             why: dict = {}
-            spot = pack.best_spot(grid, profs, 0.005, step, min_support, ceiling, why=why)
+            spot = pack.best_spot(grid, profs, 0.005, step, min_support, ceiling, why=why, neat=neat and not rotations,
+                                  above_rim=neat and limit is None, rng=self.rng)
             if spot is None:
                 skipped += 1
                 misses += 1
@@ -1163,7 +1194,13 @@ class Scene:
             log.warning("fill: %s: nothing placed, and its inside is only %d%% of its footprint: a side open (a door "
                         "bin's back is the door)? fill() packs between walls: use shelves() and rows() on an "
                         "open-sided support", where, round(100 * area / foot) if foot else 0)
-        r = Report("fill", placed, skipped, [f"{n} skipped: {k}" for k, n in sorted(reasons.items(), key=lambda t: -t[1])])
+        notes = [f"{n} skipped: {k}" for k, n in sorted(reasons.items(), key=lambda t: -t[1])]
+        covered, filled = _coverage(grid)
+        if covered is not None and skipped:                            # why they were skipped: full, or gaps
+            notes.append(f"floor {covered:.0%} covered, filled {filled or 0:.0%} of the way up"
+                         + (": items were skipped with floor left, gaps between the items, not a full container"
+                            if skipped and covered < 0.8 else ""))
+        r = Report("fill", placed, skipped, notes, covered=covered, filled=filled)
         self._report(r, on=container.name)
         return r
 
@@ -1726,6 +1763,30 @@ class Scene:
         ceil = np.where(inside, ceil, np.inf)
         return out, (ceil if np.isfinite(ceil).any() else None)
 
+    def _mesh_samples(self, pts, tris):
+        """pack.surface_samples at the scene's grid, kept for the last meshes sampled: the same points and triangles
+        (compared by content) give the same samples, read-only. shelves() samples a whole holder (a fridge, 480
+        shapes) at every call; a script calls it once per shelf and bin."""
+        import hashlib
+
+        import numpy as np
+
+        pts, tris = np.ascontiguousarray(pts, dtype=np.float64), np.ascontiguousarray(tris)
+        h = hashlib.blake2b(digest_size=16)
+        for a in (pts, tris):
+            h.update(str((a.shape, a.dtype.str)).encode())
+            h.update(a.tobytes())
+        key = (h.hexdigest(), self.res)
+        if key in self._samples:
+            self._samples.move_to_end(key)
+            return self._samples[key]
+        s = pack.surface_samples(pts, tris, self.res)
+        s.setflags(write=False)
+        self._samples[key] = s
+        while len(self._samples) > 8:
+            self._samples.popitem(last=False)
+        return s
+
     # -- checking a settled scene -----------------------------------------------------------------------------------
     def _round_axis(self, body: Body):
         """The axis (own frame, unit vector) about which the body is round (a screw's shank, a can's height), or
@@ -1826,7 +1887,11 @@ class Scene:
         import numpy as np
 
         dyn = self.placed()
-        axes = {b.name: self._round_axis(b) for b in dyn}
+        # Each item's round axis on its own (numpy releases the GIL on the large arrays): the same results, in parallel
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as ex:
+            axes = dict(zip([b.name for b in dyn], ex.map(self._round_axis, dyn)))
 
         def turned(b, A, B):
             """Degrees between two poses of b. A round object (a screw, a can) rolling about its own axis looks and
@@ -2397,7 +2462,7 @@ class Scene:
         self._need_yaw("shelves", container, 90)                       # extents are along the scene's axes
         facing = abs(math.degrees(math.atan2(container.pose[0, 2], container.pose[2, 2]))) <= 1.0
         pts, tris = container.mesh(part)
-        s = pack.surface_samples(pts, tris, self.res)
+        s = self._mesh_samples(pts, tris)
         lo, hi = np.percentile(s[:, 0], [10, 90]), np.percentile(s[:, 2], [10, 90])
         inner = s[(s[:, 0] > lo[0]) & (s[:, 0] < lo[1]) & (s[:, 2] > hi[0]) & (s[:, 2] < hi[1])]
         bins = np.round(inner[:, 1] / 0.002).astype(int)
@@ -2466,7 +2531,7 @@ class Scene:
                 a["clear"] = b["y"] - a["y"]
             else:                                                      # the top level: to the holder's lowest
                 if part is not None and full is None:                  # geometry over it, all of its parts (a fridge's
-                    full = pack.surface_samples(*container.mesh(), self.res)   # liner top is under its shell)
+                    full = self._mesh_samples(*container.mesh())   # liner top is under its shell)
                 f = s if part is None else full
                 over = f[(f[:, 0] > a["x"][0]) & (f[:, 0] < a["x"][1]) & (f[:, 2] > a["z"][0]) & (f[:, 2] < a["z"][1])
                          & (f[:, 1] > a["y"] + 0.01)]

@@ -283,6 +283,53 @@ def test_fill_puts_nothing_under_an_item_that_overhangs_the_floor(scene, tmp_pat
             assert not (-0.14 < x < 0.08 and y < under), (b.name, round(x, 3), round(y, 3))
 
 
+def _height(b):
+    lo, hi = _world_box(b)
+    return hi[1] - lo[1]
+
+
+def test_fill_neat_stands_a_tall_item_as_made(scene, tmp_path):
+    """A bottle-shaped box (20 cm tall, 6 cm wide) in a 25 cm deep bin stands with "neat"; "heap" lays it down."""
+    tall = _glb(tmp_path / "tall.glb", {"tall": ((0.06, 0.20, 0.06), (0, 0.10, 0))})
+    neat = scene.add_file(_glb(tmp_path / "a.glb", _drawer("a", 0.0, h=0.25)), name="a")
+    scene.fill(neat, [_Item(tall, "test/tall")])
+    assert _height(scene.placed()[-1]) > 0.19
+    heap = scene.add_file(_glb(tmp_path / "b.glb", _drawer("b", 0.6, h=0.25)), name="b")
+    scene.fill(heap, [_Item(tall, "test/tall")], arrange="heap")
+    assert _height(scene.placed()[-1]) < 0.07
+
+
+def test_fill_neat_lets_a_tall_item_stand_out_of_the_top(scene, tmp_path):
+    """A 25 cm item in an 18 cm deep bin, nothing overhead: it stands with 17 cm (more than 60%) inside. With a
+    height_limit at the rim, the rim is the top again and it lies."""
+    tall = _glb(tmp_path / "tall.glb", {"tall": ((0.06, 0.25, 0.06), (0, 0.125, 0))})
+    a = scene.add_file(_glb(tmp_path / "a.glb", _drawer("a", 0.0, h=0.18)), name="a")
+    scene.fill(a, [_Item(tall, "test/tall")])
+    assert _height(scene.placed()[-1]) > 0.24
+    b = scene.add_file(_glb(tmp_path / "b.glb", _drawer("b", 0.6, h=0.18)), name="b")
+    scene.fill(b, [_Item(tall, "test/tall")], height_limit=0.18)
+    assert _height(scene.placed()[-1]) < 0.07
+
+
+def test_fill_neat_lays_an_item_only_on_the_floor(scene, tmp_path):
+    """A 25 cm item in an 18 cm deep bin, the rim its top: it cannot stand. On the bare floor it is laid down; over a
+    slab that covers the floor "neat" skips it, and "heap" lays it on the slab."""
+    tall = _glb(tmp_path / "tall.glb", {"tall": ((0.06, 0.25, 0.06), (0, 0.125, 0))})
+    slab = _glb(tmp_path / "slab.glb", {"slab": ((0.27, 0.04, 0.27), (0, 0.02, 0))})
+    placed = {}
+    for k, (name, under, arrange) in enumerate((("bare", 0, "neat"), ("neat", 1, "neat"), ("heap", 1, "heap"))):
+        bin_ = scene.add_file(_glb(tmp_path / f"{name}.glb", _drawer(name, 0.6 * k, h=0.18)), name=name)
+        assert scene.fill(bin_, [_Item(slab, "test/slab")] * under, height_limit=0.18).placed == under
+        placed[name] = scene.fill(bin_, [_Item(tall, "test/tall")], arrange=arrange, height_limit=0.18).placed
+    assert placed == {"bare": 1, "neat": 0, "heap": 1}
+
+
+def test_fill_arrange_is_neat_or_heap(scene, tmp_path):
+    bin_ = scene.add_file(_glb(tmp_path / "a.glb", _drawer("a", 0.0)), name="a")
+    with pytest.raises(ValueError, match="arrange: 'neat' or 'heap'"):
+        scene.fill(bin_, _balls(tmp_path, 1), arrange="tidy")
+
+
 def test_helpers_bound_to_the_scene_axes_refuse_a_turned_holder(scene, tmp_path):
     cab = _glb(tmp_path / "cab.glb", {"shelf": ((0.6, 0.01, 0.4), (0, 1.0, 0))})
     turned = scene.add_file(cab, yaw_deg=90, name="turned")
@@ -657,3 +704,38 @@ def test_palletize_keeps_under_an_object_another_helper_put_over_the_pallet(scen
             lo, hi = _world_box(b)
             if lo[0] < -0.1 + 0.001:                                    # under the board (x -0.7..-0.1)
                 assert hi[1] <= 0.25 + 0.002, (b.name, lo, hi)
+
+
+def _fill_boxes(tmp_path, seed, n=6, sub="s"):
+    """n small cartons (8 x 4 x 5 cm) filled into an empty 30 x 30 cm bin of a new scene with this seed: their
+    world positions, in placing order, and the report."""
+    from fakes import Client
+    from generator_jukebox.place import Scene
+
+    scene = Scene(Client(), assets=tmp_path / sub / "assets", res=0.004, seed=seed)
+    box = _glb(tmp_path / "box.glb", {"box": ((0.08, 0.04, 0.05), (0, 0.02, 0))})
+    bin_ = scene.add_file(_glb(tmp_path / "bin.glb", _drawer("a", 0.0)), name="a")
+    report = scene.fill(bin_, [_Item(box, "test/box") for _ in range(n)])
+    return [tuple(np.round(b.pose[:3, 3], 6)) for b in scene.placed()], report
+
+
+def test_fill_same_seed_same_layout_another_seed_another(tmp_path):
+    """Spots and poses that are equally good (which corner, which way round) are the seed's choice."""
+    a, _ = _fill_boxes(tmp_path, 1, sub="a")
+    again, _ = _fill_boxes(tmp_path, 1, sub="b")
+    assert a == again
+    others = [_fill_boxes(tmp_path, s, sub=f"c{s}")[0] for s in (2, 3, 4)]
+    assert any(o != a for o in others)
+
+
+def test_fill_reports_the_floor_covered_and_how_far_up(tmp_path):
+    """covered: the share of the floor under items; filled: how far up the bin the top of what is in it reaches.
+    A few items: both low, no note. Too many: items skipped, the bin is full, and a note says how full."""
+    _, few = _fill_boxes(tmp_path, 1, n=2, sub="few")
+    assert 0 < few.covered < 0.2 and 0 < few.filled < 0.6
+    assert not few.notes
+    _, many = _fill_boxes(tmp_path, 1, n=200, sub="many")
+    assert many.skipped
+    assert many.covered > 0.8 and many.filled > 0.6
+    assert any("covered" in n and "of the way up" in n for n in many.notes)
+    assert all(0 <= v <= 1 for v in (few.covered, few.filled, many.covered, many.filled))

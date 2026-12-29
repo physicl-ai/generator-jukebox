@@ -379,6 +379,13 @@ def item_profiles(pts, tris, res: float, yaws: int = 4) -> list[Profile]:
     return out
 
 
+POSE_COST = 0.15         # m of height: what a pose turned away from the one it was made in costs (fill(arrange="neat"))
+FLOOR_BAND = 0.02        # m: in fill(arrange="neat"), an object laid down rests this close to the container's floor
+ABOVE_RIM_INSIDE = 0.6   # share of its height an object standing out of the top keeps inside the container
+TIE = 0.0001             # m of score: spots and poses this close to the best are equally good; the seed picks one
+SQUARE_PREF = 0.0015     # m of score: in neat fill, a pose not square to the container (turned 45 degrees) costs this
+
+
 SKIP_REASONS = ("wider than the container",                    # no pose fits across the grid at all
                 "no room: no place inside where its footprint fits",   # every placement touches a wall or outside
                 "too tall for the rim",                         # fits only sticking out over the rim / height limit
@@ -386,20 +393,41 @@ SKIP_REASONS = ("wider than the container",                    # no pose fits ac
                 "not enough support")                           # only on a corner (min_support)
 
 
+def _footprint_views(A, p, nj: int, ni: int, step: int):
+    """For every spot (j, i) an object's footprint can take on the grid `A` (moved by `step` cells), the cells of `A`
+    under each of its cells, in chunks: yields (view, k), view[jj, ii, n] = A[jj * step + p.cj[k][n], ii * step +
+    p.ci[k][n]], shape (nj, ni, len(k)). Strided windows, no copy of `A`; a chunk's gather is one numpy call, not
+    one per footprint cell (a 2 mm grid puts 1000 cells under a carton)."""
+    import numpy as np
+
+    W = np.lib.stride_tricks.sliding_window_view(A, (p.grid.nz, p.grid.nx))[::step, ::step][:nj, :ni]
+    n = len(p.ci)
+    chunk = max(1, 4_000_000 // max(1, nj * ni))                       # about 32 MB of float64 per chunk
+    for s in range(0, n, chunk):
+        k = slice(s, min(n, s + chunk))
+        yield W[:, :, p.cj[k], p.ci[k]], k
+
+
 def best_spot(grid: ContainerGrid, profiles: Iterable[Profile], rim_tolerance: float = 0.005, step: int = 1,
               min_support: float = 0.0, ceiling: "np.ndarray | None" = None, clearance: float = 0.005,
-              why: "dict | None" = None):
+              why: "dict | None" = None, neat: bool = False, above_rim: bool = False, rng=None):
     """Where one object (any of its poses) rests with its middle lowest, or None. The middle, not the lowest point:
     a long fruit standing on the floor beats one lying across the top. Among equals, nearer the wall, so the first
     objects don't take the middle and leave no room. `step` in cells. `min_support`: the share of the object's
     footprint that must rest on something (within 1 cm), so a box never sits on a corner (0: any contact).
     `ceiling`: per cell, the lowest fixed geometry overhead (inf where none); the object must stay `clearance`
     under it everywhere. `why` (a dict, filled when there is no spot): `"reason"`, the furthest test any pose passed
-    (one of SKIP_REASONS, last ones furthest)."""
+    (one of SKIP_REASONS, last ones furthest). `neat`: a pose turned away from the one the object was made in costs up
+    to POSE_COST of height, so a bottle or a carton stands unless standing does not fit; and it may only rest on the
+    container's floor (within FLOOR_BAND), never on other objects: a top-up item that cannot stand is skipped. `above_rim`: an object may stand out of the top when at least ABOVE_RIM_INSIDE of
+    its height is inside (a bottle in a tote); what is overhead (`ceiling`) still limits it. `rng` (a random.Random):
+    among the spots and poses within TIE of the best (which corner or wall, which way round), one drawn from it, so a
+    seed gives its own arrangement; None: the first of them, always the same."""
     import numpy as np
 
     best = None
     stage = -1
+    cands = []                                                         # with rng: (score, rest, profile) per pose
     def reached(k):
         nonlocal stage
         stage = max(stage, k)
@@ -411,42 +439,62 @@ def best_spot(grid: ContainerGrid, profiles: Iterable[Profile], rim_tolerance: f
             reached(0)
             continue
         rest = np.full((nj, ni), -np.inf)
-        for ci, cj, b in zip(p.ci, p.cj, p.bot):
-            view = S[cj: cj + (nj - 1) * step + 1: step, ci: ci + (ni - 1) * step + 1: step]
-            np.maximum(rest, view - b, out=rest)
+        bot = np.asarray(p.bot, dtype=np.float64)
+        for view, k in _footprint_views(S, p, nj, ni, step):
+            np.maximum(rest, (view - bot[k]).max(axis=2), out=rest)
         ok = np.isfinite(rest)
         if not ok.any():
             reached(1)
             continue
-        ok &= rest + p.height <= grid.rim + rim_tolerance
+        fits = rest + p.height <= grid.rim + rim_tolerance
+        if above_rim:
+            fits |= grid.rim - (rest + p.base) >= ABOVE_RIM_INSIDE * (p.height - p.base)
+        ok &= fits
         if not ok.any():
             reached(2)
             continue
         if ceiling is not None:
             room = np.full((nj, ni), np.inf)                           # how high the object may rest under it
-            for ci, cj, t in zip(p.ci, p.cj, p.top):
-                view = ceiling[cj: cj + (nj - 1) * step + 1: step, ci: ci + (ni - 1) * step + 1: step]
-                np.minimum(room, view - t, out=room)
+            top = np.asarray(p.top, dtype=np.float64)
+            for view, k in _footprint_views(ceiling, p, nj, ni, step):
+                np.minimum(room, (view - top[k]).min(axis=2), out=room)
             ok &= rest <= room - clearance
             if not ok.any():
                 reached(3)
                 continue
         if min_support > 0:
             sup = np.zeros((nj, ni))
-            for ci, cj, b in zip(p.ci, p.cj, p.bot):
-                view = S[cj: cj + (nj - 1) * step + 1: step, ci: ci + (ni - 1) * step + 1: step]
-                sup += (view - b) >= rest - 0.01
+            low = (rest - 0.01)[:, :, None]
+            for view, k in _footprint_views(S, p, nj, ni, step):
+                sup += ((view - bot[k]) >= low).sum(axis=2)
             ok &= sup >= min_support * len(p.ci)
             if not ok.any():
                 reached(4)
                 continue
         J, I = np.meshgrid(np.arange(nj) * step, np.arange(ni) * step, indexing="ij")
         off = np.hypot(I + pnx / 2 - grid.nx / 2, J + pnz / 2 - grid.nz / 2) * grid.res
-        score = np.where(ok, rest + (p.base + p.height) / 2 - off * 0.02, np.inf)
+        turned = POSE_COST * (1.0 - float(p.rot[1, 1])) if neat else 0.0
+        if neat and p.rot[1, 1] < 0.99:                                # turned: only on the floor, never on others
+            ok &= rest + p.base <= grid.floor + FLOOR_BAND
+            if not ok.any():
+                continue
+        if neat and np.abs(np.abs(p.rot) - np.round(np.abs(p.rot))).max() > 1e-3:
+            turned += SQUARE_PREF                                      # square to the walls, unless turned fits better
+        score = np.where(ok, rest + (p.base + p.height) / 2 - off * 0.02 + turned, np.inf)
+        if rng is not None:
+            cands.append((score, rest, p))
         k = int(np.argmin(score))
         if best is None or score.flat[k] < best["score"] - 1e-9:
             jj, ii = divmod(k, ni)
             best = dict(score=float(score.flat[k]), rest=float(rest[jj, ii]), profile=p, I=ii * step, J=jj * step)
+    if best is not None and cands:                                     # the seed picks among the equally good
+        limit = best["score"] + TIE
+        poses = [c for c in cands if float(c[0].min()) <= limit]
+        score, rest, p = poses[rng.randrange(len(poses))]
+        ks = np.flatnonzero(score <= limit)
+        k = int(ks[rng.randrange(len(ks))])
+        jj, ii = divmod(k, score.shape[1])
+        best = dict(score=float(score.flat[k]), rest=float(rest[jj, ii]), profile=p, I=ii * step, J=jj * step)
     if best is None:
         if why is not None:
             why["reason"] = SKIP_REASONS[stage] if stage >= 0 else "no pose"

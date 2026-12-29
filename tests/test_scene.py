@@ -796,7 +796,7 @@ def test_to_stage_wants_metres_and_says_so_on_a_stage_that_says_nothing(scene, t
 def test_fill_flat_lays_books_on_their_largest_face_and_stacks_what_finds_no_floor(scene, tmp_path):
     box = scene.add_file(_glb(tmp_path / "carton.glb", _drawer("carton", 0.0, w=0.32, d=0.24, h=0.15)), name="carton")
     book = _block(tmp_path, (0.13, 0.19, 0.03), name="book")                # standing as made: 19 cm tall, 3 cm thick
-    assert scene.fill(box, [book]).placed == 0                              # as made it is taller than the rim
+    assert scene.fill(box, [book], arrange="heap").placed == 0              # as made it is taller than the rim
     report = scene.fill(box, [book] * 3, rotations="flat", min_support=0.4)
     assert report.placed == 3, report
     bodies = [b for b in scene.placed() if b.name.startswith("book")]

@@ -25,8 +25,8 @@
   an exact spot: `scatter(surface, [ball], region=<a few mm around it>, gap=0, min_tilt=2)`.
 - The same idea has other names and values in each helper: `fill(rotations=)` "standing", "flat", "upside-down";
   `scatter(orientation=)` "any", "upright", "upside-down", "on-side"; `pour(orientation=)` "random", "upright".
-- `fill` in something shallow (a drawer, a tray, a crate filled above its rim): give `height_limit`, in world y, not a
-  height above the floor of the tray.
+- `fill` in something shallow (a drawer, a tray): give `height_limit`, in world y, not a height above the floor of the
+  tray.
 - `hang` needs a hole near one end, a gap open at the bottom or a narrowing under a wider part, and skips the rest. It
   hangs an item by whichever it finds: a fork without a hole hangs by its head, handle down. Of the styles of
   `decor/tableware/knife`, only the skeleton handle has a hole it finds.
