@@ -72,8 +72,31 @@ final report (step 7), `### Gaps` and `### Obstacles` (what got in the way, and 
    - counts;
    - real-world sizes, and the size each holder needs to take what goes on or in it (a workbench is about 0.9 m
      high; a pegboard for 12 tools is about 1.2 m wide).
-   Elements, counts and sizes only: placement is not written out in words, it is judged on the render (step 6).
-   Say the brief's assumptions in the report.
+   **A short request gets an enriched brief.** When it gives no counts, fill level or variety, choose what makes the
+   scene look like a good photo of a real one, and write it as targets:
+   - fill: how full each container or shelf is (a delivered grocery tote: to its rim; a stocked fridge shelf: front
+     to back);
+   - variety: how many distinct kinds, and how many repeats of each;
+   - look: what must stand, which colours, what is seen first.
+   **Overfill: ask for about 3 times what a holder takes.** `fill()` skips the rest at no cost (repeats drawn from
+   the shared pool: each design is requested once); too few leave the holder half full. The targets are checked
+   before the first render (step 5). What the request says overrides them. Variety is the script's: draw at least as many kinds as the
+   target, and give each kind one item early in what goes to a helper, so a full holder skips repeats, not kinds.
+   **Compose what is seen.** The picture is the top of each holder (a tote's top layer, a shelf's front row), not
+   what is inside. Plan it as a photographer would:
+   - mixed: several kinds side by side, never one kind spread over the whole surface;
+   - repeats grouped: loose produce in two or three small groups, not strewn evenly;
+   - big flat packs (trays, boxes, bags) below or along the walls, never covering the top, never on the rim.
+   The last helper call into a holder decides its top: give it the mix to be seen, in proportion. The repeats'
+   weights set what is inside; they do not decide the top.
+   **Fill the bottom for the top.** The items meant to be seen rarely fill a holder alone. Fill the bottom first
+   with filler that no view shows (compact items: cans, boxes, cartons), with `fill(..., height_limit=)` at the rim
+   minus the height of the top layer; then put the visible items in last, standing where they stand in reality
+   (`rotations="standing"`: a carton, a cereal box, a bottle, a loaf rise above the rim), with filler packed around
+   them up to the rim to hold them up. The recipe, in five `fill()` calls: `references/helpers.md`, "A packed
+   container, in layers", and `examples/3_composing/03_packed_tote.py`.
+   Elements, counts, sizes and targets only: placement is not written out in words, it is judged on the render
+   (step 6). Say the brief's assumptions and targets in the report.
    Then **describe the scene** as a table: each element of the brief (holder or object), the registry generator for
    it, its size or preset, and the helper that places it. Elements with no generator are listed as gaps from the
    start and left out; to make one yourself, ask the user first (Rules, "Registry generators only"). From a photo: `references/photo-to-scene.md`.
@@ -128,6 +151,12 @@ final report (step 7), `### Gaps` and `### Obstacles` (what got in the way, and 
    record per line, the whole run at DEBUG): its WARNING lines first, then whatever explains them (`jq -c
    'select(.level=="WARNING")'`, or grep). A start overlap or a check failure names its cause there: find it in
    the log before changing the script, and say it in the report.
+   **Before the first render, check the targets** (step 2) from these reports: a container whose `fill()` skipped
+   nothing is not full (add items); objects that moved far in `settle()` have toppled or fallen (find which in the
+   log); the distinct kinds placed (`scene.placed()`, by slug and preset), not those drawn, reach the variety
+   target; the last call into each holder holds the kinds meant to be seen and no large flat pack, and the
+   filler below it stops under the rim, leaving room for them. Fix and rerun
+   first: the first render shows a scene that already meets its targets.
    Never remove an object, a choice of the seed or a check only to make a run shorter. What you fix or leave out while
    testing goes back before the last build, or is listed in the report as left out, with the reason.
    To stop a run, kill the process id you started (`kill PID`), never by name (`pkill -f run.sh`): a name also
@@ -143,9 +172,10 @@ final report (step 7), `### Gaps` and `### Obstacles` (what got in the way, and 
       under the rim), and check that the last fix did not empty another place;
    2. **critique**: call the `jukebox-critic` agent (`.claude/agents/jukebox-critic.md`; the Agent tool,
       `subagent_type: "jukebox-critic"`, `run_in_background: false`: wait for its answer) with the request word for
-      word, the user's photo or reference images (their paths) when there are some, the brief's assumptions and the
-      paths of all four renders, never the script. It answers with the list of what is not plausible and
-      `Overall: yes|partly|no`. When `jukebox-critic` is not among your agents (the repository was cloned after
+      word, the user's photo or reference images (their paths) when there are some, the brief's assumptions, its
+      known gaps (elements no generator or helper can make: the critic counts them apart, never as major) and the
+      paths of all four renders, never the script. It answers with the list of what is not plausible, each item **major**
+      or **minor**, and `Overall: yes|partly|no` (yes: no major item). When `jukebox-critic` is not among your agents (the repository was cloned after
       the session started: agents load with the session), call a new general-purpose agent instead, each round
       (`subagent_type: "general-purpose"`; never a message to an earlier one: the critic sees each round fresh), its
       prompt the whole of `.claude/agents/jukebox-critic.md` below its front matter, then the same request,
@@ -170,10 +200,13 @@ final report (step 7), `### Gaps` and `### Obstacles` (what got in the way, and 
    - look: colours and materials as asked; each stand-in acceptable as what it replaces;
    - anything the request asks for that is missing, and anything present that does not belong.
    <!-- /checklist -->
-   Each item on the list: fix the script and rerun, then critique the new renders; at most 3 critique rounds in all,
-   the last one on the renders you deliver (what the third finds is reported, not fixed), stopping earlier when the
-   list holds only gaps. What cannot be fixed (no
+   Each **major** item: fix the script and rerun, then critique the new renders; at most 3 critique rounds in all,
+   the last one on the renders you deliver (what the third finds is reported, not fixed). What cannot be fixed (no
    generator, no helper) stays on the list as a gap.
+   **`Overall: yes`, with no major item: stop**, and report the minor items as they are. At most one more round, for a
+   minor item whose fix is quick and sure: first keep a copy of the script, the stage and the renders the critic
+   accepted, and deliver the new build only when it is no emptier (each holder keeps at least as many items and kinds,
+   and `check()` removes no more). Otherwise deliver the copy.
    **The delivered scene comes from the delivered script.** After any change to the script, its constants included,
    build and render the delivered seed again; otherwise undo the change.
    **Build only the seed asked for**, and do not offer another: the script is written to vary (step 4), running its
@@ -182,7 +215,7 @@ final report (step 7), `### Gaps` and `### Obstacles` (what got in the way, and 
    its path: with a tool that sends or displays a file when the session has one, otherwise by opening it in their
    viewer (`open FILE.png` on macOS, `xdg-open FILE.png` on Linux). Then the report: the scene folder, the stage and
    the 3q render, the brief's assumptions, what is in the scene (placed versus asked, what `check()` removed and why), the critic's list for the final
-   renders (each item fixed or a gap), stand-ins and gaps, and the
+   renders (each item fixed, minor or a gap), stand-ins and gaps, and the
    command that makes a variation (`<env>/bin/python script.py SEED`).
    When the main element of the request has no generator and is assembled from others (a snooker table from planks,
    turned legs and slabs), the report's first lines say so, with the generators used and those the registry marks

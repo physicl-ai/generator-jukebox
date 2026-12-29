@@ -65,7 +65,12 @@ Step 4 above is for a person trying the package. An agent builds the scene the u
 from the closest example and [docs/helpers.md](docs/helpers.md), run in the scene's own folder (below). First
 complete the request into a brief: every element a real instance of the setting has, including those the request
 implies without naming them (the totes a rack is loaded with), their counts and real-world sizes; no positions in
-words. Say its assumptions in the report. A generator whose parameter range (`describe()`: `min`, `max`) does not
+words. A short request gets an enriched brief: when it gives no counts, fill level or variety, choose what makes
+the scene look like a good photo of a real one (a delivered grocery tote full to its rim, a dozen kinds) and write it
+as targets; ask for more items than a holder takes, and check the targets from the helper reports before the first
+render (a `fill()` that skipped nothing has not filled its container; objects that moved far in `settle()` have
+toppled; the distinct kinds placed, not drawn, reach the variety target: the script draws enough kinds and gives
+each one item early, so a full holder skips repeats, not kinds). Say its assumptions and targets in the report. A generator whose parameter range (`describe()`: `min`, `max`) does not
 reach the size the brief needs cannot make that element: look for another before shrinking the brief, and confirm
 the size with `pc.dimensions(slug, params=...)` at the value used, since one size parameter may scale every dimension.
 
@@ -153,8 +158,9 @@ model or session does the work.
   (`python tools/stage_checks/render_stage.py STAGE.usda OUT_PREFIX eevee`; Blender's `bpy` comes with the `render` extra) and critique the
   three-quarter and top views as a critic who has not seen the script: list every detail that is not plausible
   (scale, spacing, orientation, location, arrangement, holders, look; [docs/photo-to-scene.md](docs/photo-to-scene.md),
-  step 6). Fix the script for each item and critique again, at most 3 rounds in all (fewer when only gaps remain); report
-  the final list, each item fixed or a gap.
+  step 6), each one major (a person would not accept the scene as the setting asked for) or minor. Fix the script for
+  each major item and critique again, at most 3 rounds in all. With no major item left, stop: at most one more round,
+  for a quick, sure fix, kept only when the scene is no emptier. Report the final list, each item fixed, minor or a gap.
 - **Run scripts from the scene's folder**, `scenes/<scene-name>/` next to the clone, never inside the package (they
   write `physicl-assets/`, the stage and a log there): see [Where scenes and work files go](#where-scenes-and-work-files-go).
 - **The package's code (`src/generator_jukebox/`) is not changed** without the user's go-ahead.

@@ -64,6 +64,7 @@ it, so build the scene in the order a person would: one call per layer or per pa
 | The arrangement | Calls, in order | Source |
 |---|---|---|
 | A packed shipping box | `fill(box, flat_items, rotations="flat", min_support=0.4)` for books and flat boxes on the floor; `fill(box, products, height_limit=rim)`; `fill(box, void_fill, height_limit=rim + 0.02, stop_after_misses=10)` | tested on one scene, no example yet |
+| A packed grocery tote (full to its rim, tall items standing out of it) | `fill(tote, [tallest], rotations="standing")` on the floor against a wall; `fill(tote, filler, height_limit=floor + layer)` (layer: the tallest compact filler item + 1 cm); `fill(tote, tall, rotations="standing", height_limit=rim + 0.3)`; `fill(tote, filler, height_limit=rim)` around them, which holds them up; `fill(tote, produce, height_limit=rim + 0.12)`. Filler: about 3 times what fits | `3_composing/03_packed_tote.py` |
 | A stocked fridge | on each glass shelf from `shelves(fridge, part=glass)`: `stack` a column of boxes, `stack` one item on it at the same spot, then `rows` around it; `rows` on each door bin; `fill` in each drawer (`part=`) | `2_helpers/09_stack_scatter_rows_fridge.py` |
 | A workbench | `hang` tools on the back wall; `scatter` on the worktop (`part=top`); `scatter` on the shelf (`part=shelf`) | `2_helpers/10_hang_workbench.py` |
 | A dishwasher | `slots` for plates in the lower rack; `fill(..., rotations="upside-down")` for glasses on the upper rack | `2_helpers/08_slots_dishwasher.py` |
@@ -124,6 +125,23 @@ what it holds (eggs in a door's egg tray: `height_limit=tray_floor + 0.07`), wit
 to a level top set from its own floor and walls: `heap="neat"`, `"piled"` (the default) or `"overpiled"`, or a
 number of item heights. Ask for more items than it holds: `check(remove=True)` takes away what does not stay (on a
 raked six-bin table: about 1%, 3% and 15% of what was placed).
+
+**A packed container, in layers** (`3_composing/03_packed_tote.py`): a grocery tote full to its rim, with tall
+items standing out of it, takes five `fill()` calls, in the order a person packs:
+
+```python
+scene.fill(tote, [baguette], rotations="standing", height_limit=rim + 0.4)   # the tallest first, on the floor
+scene.fill(tote, filler, height_limit=floor + layer)                         # one low layer: cans, jars, boxes
+scene.fill(tote, tall, rotations="standing", height_limit=rim + 0.3)        # cereal box, cartons, jars, on it
+scene.fill(tote, filler, height_limit=rim)                                   # around them, up to the rim
+scene.fill(tote, produce, height_limit=rim + 0.12)                           # on top
+```
+
+`filler` is about 3 times what fits (`[rng.choice(pool) for _ in range(90)]`): the filler around the tall items is
+what holds them up, and too little leaves them to fall in `settle()`. Stood on the filler, the tallest item falls:
+it goes first, on the floor. `layer` comes from the filler's own sizes, never typed: the tallest compact item (a
+can, about 11-12 cm; `o.dimensions.size[1]`) plus 1 cm. Under the cans' height almost none go in, and the tall items
+stand on nothing that holds them. Known limit: it leans against a wall, at times out over the rim.
 
 **Part of a holder** (`2_helpers/08_slots_dishwasher.py`, `2_helpers/09_stack_scatter_rows_fridge.py`):
 `scene.fill(fridge, produce, part=lambda n: "-drawer_0_0_" in n)`: one crisper drawer, not the whole fridge.
