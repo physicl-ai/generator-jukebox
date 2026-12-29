@@ -158,8 +158,9 @@ model or session does the work.
   (`python tools/stage_checks/render_stage.py STAGE.usda OUT_PREFIX eevee`; Blender's `bpy` comes with the `render` extra) and critique the
   three-quarter and top views as a critic who has not seen the script: list every detail that is not plausible
   (scale, spacing, orientation, location, arrangement, holders, look; [docs/photo-to-scene.md](docs/photo-to-scene.md),
-  step 6). Fix the script for each item and critique again, at most 3 rounds in all (fewer when only gaps remain); report
-  the final list, each item fixed or a gap.
+  step 6), each one major (a person would not accept the scene as the setting asked for) or minor. Fix the script for
+  each major item and critique again, at most 3 rounds in all. With no major item left, stop: at most one more round,
+  for a quick, sure fix, kept only when the scene is no emptier. Report the final list, each item fixed, minor or a gap.
 - **Run scripts from the scene's folder**, `scenes/<scene-name>/` next to the clone, never inside the package (they
   write `physicl-assets/`, the stage and a log there): see [Where scenes and work files go](#where-scenes-and-work-files-go).
 - **The package's code (`src/generator_jukebox/`) is not changed** without the user's go-ahead.

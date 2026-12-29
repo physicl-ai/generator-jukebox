@@ -200,10 +200,13 @@ final report (step 7), `### Gaps` and `### Obstacles` (what got in the way, and 
    - look: colours and materials as asked; each stand-in acceptable as what it replaces;
    - anything the request asks for that is missing, and anything present that does not belong.
    <!-- /checklist -->
-   Each item on the list: fix the script and rerun, then critique the new renders; at most 3 critique rounds in all,
-   the last one on the renders you deliver (what the third finds is reported, not fixed), stopping earlier when the
-   list holds only gaps. What cannot be fixed (no
+   Each **major** item: fix the script and rerun, then critique the new renders; at most 3 critique rounds in all,
+   the last one on the renders you deliver (what the third finds is reported, not fixed). What cannot be fixed (no
    generator, no helper) stays on the list as a gap.
+   **`Overall: yes`, with no major item: stop**, and report the minor items as they are. At most one more round, for a
+   minor item whose fix is quick and sure: first keep a copy of the script, the stage and the renders the critic
+   accepted, and deliver the new build only when it is no emptier (each holder keeps at least as many items and kinds,
+   and `check()` removes no more). Otherwise deliver the copy.
    **The delivered scene comes from the delivered script.** After any change to the script, its constants included,
    build and render the delivered seed again; otherwise undo the change.
    **Build only the seed asked for**, and do not offer another: the script is written to vary (step 4), running its
@@ -212,7 +215,7 @@ final report (step 7), `### Gaps` and `### Obstacles` (what got in the way, and 
    its path: with a tool that sends or displays a file when the session has one, otherwise by opening it in their
    viewer (`open FILE.png` on macOS, `xdg-open FILE.png` on Linux). Then the report: the scene folder, the stage and
    the 3q render, the brief's assumptions, what is in the scene (placed versus asked, what `check()` removed and why), the critic's list for the final
-   renders (each item fixed or a gap), stand-ins and gaps, and the
+   renders (each item fixed, minor or a gap), stand-ins and gaps, and the
    command that makes a variation (`<env>/bin/python script.py SEED`).
    When the main element of the request has no generator and is assembled from others (a snooker table from planks,
    turned legs and slabs), the report's first lines say so, with the generators used and those the registry marks
