@@ -149,6 +149,42 @@ def test_shelves_and_rows_find_the_boards_and_line_items_up_from_the_front(scene
     assert report.placed == 0 and report.skipped == 1 and "1 too tall for the 400 mm" in report.notes[0], report
 
 
+def test_the_scene_map_never_splits_without_end_for_a_band_thinner_than_its_step():
+    # A band of zero height (two levels 6 cm apart made one, by rounding) had every triangle across it split again on
+    # each of 24 passes, doubling them: a counter in a kitchen scene took 84 GB. Now: nothing in an empty band, and
+    # no split below the sampling step.
+    import time
+
+    from generator_jukebox.place import FixedMap
+
+    fm = FixedMap([])
+    fm.T = np.array([[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0]]])   # one wall triangle, 2 m high
+    fm.uid, fm.part = np.array([7]), np.array([0])
+    fm.lo, fm.hi = fm.T.min(1), fm.T.max(1)
+    t = time.time()
+    assert len(fm.samples(0.004, (-1, 2), (-1, 1), (0.098, 0.098))) == 0
+    assert len(fm.samples(0.004, (-1, 2), (-1, 1), (0.098, 0.098 + 1e-15))) == 0
+    assert len(fm.samples(0.004, (-1, 2), (-1, 1), (0.098, 0.0981), with_tag=True)) < 1000
+    assert time.time() - t < 5
+    band = fm.samples(0.004, (-1, 2), (-1, 1), (0.5, 0.52))                 # a usual band still gets its samples
+    assert len(band) and band[:, 1].min() > 0.5 and band[:, 1].max() < 0.52
+
+
+@pytest.mark.parametrize("y0", [0.0, 0.031, 0.068, 0.2, 0.7331])
+def test_shelves_with_levels_six_centimetres_apart_end_quickly(scene, tmp_path, y0):
+    # Half way between two levels 6 cm apart is 3 cm above the lower one, where the band looked for overhangs starts:
+    # the band is empty whatever the rounding, at any height.
+    import time
+
+    boards = {"low": ((0.5, 0.02, 0.3), (0, y0 + 0.01, 0)), "mid": ((0.5, 0.02, 0.3), (0, y0 + 0.07, 0)),
+              "top": ((0.5, 0.02, 0.3), (0, y0 + 0.4, 0)), "side": ((0.02, y0 + 0.42, 0.3), (0.26, (y0 + 0.42) / 2, 0))}
+    unit = scene.add_file(_glb(tmp_path / "unit.glb", boards), name="unit")
+    t = time.time()
+    found = scene.shelves(unit)
+    assert time.time() - t < 30
+    assert [round(s["y"], 3) for s in found] == pytest.approx([y0 + 0.02, y0 + 0.08, y0 + 0.41], abs=0.003)
+
+
 def test_shelves_measures_clear_height_to_a_board_the_script_set_in_the_unit(scene, tmp_path):
     """A unit with two boards 40 cm apart, and a third board the script set between them as its own fixed body (a
     shelf added to a cabinet): the lower board's clear height ends at the added board, read from the scene map, and
