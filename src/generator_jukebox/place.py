@@ -441,6 +441,11 @@ class FixedMap:
         `with_tag`: a fourth column, the body and part each sample is on (`tags()`)."""
         import numpy as np
 
+        if not y[1] > y[0]:                                            # an empty band holds no sample
+            return np.zeros((0, 4 if with_tag else 3))
+        # Triangles are split down to the band's height, never below the sampling step: a band thinner than that (a
+        # rounding error can make one of zero height) would have them split on every pass, doubling those across it.
+        band = max(y[1] - y[0], res)
         m = ((self.hi[:, 0] > x[0]) & (self.lo[:, 0] < x[1]) & (self.hi[:, 2] > z[0]) & (self.lo[:, 2] < z[1])
              & (self.hi[:, 1] > y[0]) & (self.lo[:, 1] < y[1]))
         if keep is not None:
@@ -450,7 +455,7 @@ class FixedMap:
             ty = T[:, :, 1]
             k = (ty.max(1) > y[0]) & (ty.min(1) < y[1])
             T, U = T[k], U[k]
-            tall = (T[:, :, 1].max(1) - T[:, :, 1].min(1)) > (y[1] - y[0])
+            tall = (T[:, :, 1].max(1) - T[:, :, 1].min(1)) > band
             if not tall.any():
                 break
             a, b, c = T[tall, 0], T[tall, 1], T[tall, 2]
@@ -2616,7 +2621,8 @@ class Scene:
             if e[3] < nz - 1 and full(grid[e[0]:e[1] + 1, e[3] + 1]): e[3], moved = e[3] + 1, True
         trimmed = [False] * 4
         high = min(top + 0.15, (top + above) / 2)               # the upper half is the next shelf's (its runners)
-        if high > top + 0.03:
+        if high - (top + 0.03) > r:                                    # a band at least a grid step high: two levels
+                                                                        # 6 cm apart leave none (rounding, not 0)
             # Each edge: the rows from it inward covered overhead along 90 % of their length; fewer than 3 cm of
             # them (a bar) are cut off, more (a housing, a shelf's overhang) stay.
             near = low                                                  # a wall rising from the shelf is not
