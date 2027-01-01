@@ -991,11 +991,71 @@ class Scene:
             rest = float(np.max(ot[hit] - pb[j, i][hit]))
         return None, "no rest found"
 
-    def _grid(self, body: Body, part=None, height_limit: float | None = None):
+    def _level_grid(self, body: Body, part, level: dict):
+        """One level of a holder (a dict from shelves()) as a container grid, from its supports (_supports): per cell
+        of the level's extent, its surface (where objects rest: a tilted deck cell by cell); blocked where the holder
+        stands higher within the level's room (a divider, a crate's wall, a post); open between its supports where
+        they are near (slats, wires: an object spans them); blocked elsewhere. Its height limit per cell is the
+        underside of what is over it (the next shelf, a bar), its rim the level's clear height."""
+        import numpy as np
+
+        y, rise = float(level["y"]), float(level.get("rise", 0.0))
+        clear = float(level["clear"])
+        key = (body.uid, _part_key(body, part), "level", round(y, 4), round(rise, 4), tuple(np.round(level["x"], 4)),
+               tuple(np.round(level["z"], 4)), round(clear, 4) if math.isfinite(clear) else None, body.pose.tobytes())
+        if key in self._grids:
+            return self._grids[key]
+        sup = self._supports(body, part)
+        r = sup.res
+        i0, i1 = int(math.floor((level["x"][0] - sup.x0) / r)), int(math.ceil((level["x"][1] - sup.x0) / r))
+        j0, j1 = int(math.floor((level["z"][0] - sup.z0) / r)), int(math.ceil((level["z"][1] - sup.z0) / r))
+        nx, nz = max(1, i1 - i0), max(1, j1 - j0)
+        lo, hi = y - 0.01, y + rise + 0.01                             # the level's band
+        room = y + rise + (clear if math.isfinite(clear) else 10.0) - 0.005
+        inb = (sup.i >= i0) & (sup.i < i1) & (sup.j >= j0) & (sup.j < j1)
+        surface = np.full((nz, nx), -np.inf)
+        under = np.full((nz, nx), np.inf)
+        on = inb & (sup.y >= lo) & (sup.y <= hi)
+        jj, ii = sup.j[on] - j0, sup.i[on] - i0
+        order = np.argsort(sup.y[on])                                  # the highest support in the band wins
+        surface[jj[order], ii[order]] = sup.y[on][order]
+        under[jj[order], ii[order]] = (sup.y + sup.clear)[on][order]
+        have = np.isfinite(surface)
+        walltop = np.full((nz, nx), -np.inf)
+        # The holder higher within the room, rising from this level: a wall or a divider. Not the next level itself,
+        # seen through a gap in this one (between the planks of a crate's floor): it is at the room's top.
+        up = inb & (sup.y > hi) & (sup.y < room - pack.MIN_OPEN)
+        np.maximum.at(walltop, (sup.j[up] - j0, sup.i[up] - i0), sup.y[up])
+        blocked = np.isfinite(walltop) & ~have
+        k = max(1, int(math.ceil(0.03 / r)))                           # gaps up to about 6 cm are spanned
+        near = pack._disk_filter(pack._disk_filter(have, k, np.maximum), k, np.minimum) | have
+        top = np.where(blocked, walltop, np.where(have, surface, -np.inf))   # the heights: floor, walls, gaps
+        surface[~near | blocked] = np.inf
+        outside = np.isposinf(surface) | np.isnan(surface)             # a spanned gap (-inf) is inside
+        surface[outside] = np.inf
+        g = pack.ContainerGrid(sup.x0 + i0 * r, sup.z0 + j0 * r, nx, nz, r, top, top.copy(), surface,
+                               outside, room + 0.005, y, int((~outside).sum()), np.where(outside, np.inf, under))
+        log.debug("level grid: %s y %.3f%s: %d cells to rest on, %d spanned, %d blocked", body.name, y,
+                  f" (rise {rise:.3f})" if rise else "", int(have.sum()), int((near & ~have & ~blocked).sum()),
+                  int(blocked.sum()))
+        self._keep(key, g, body)
+        return g
+
+    def _grid(self, body: Body, part=None, height_limit: float | None = None, level: dict | None = None):
+        """The holder as a container grid: its top layer (the default), or one `level` from shelves() (_level_grid),
+        both read from its layers (_supports)."""
         self._sync()
+        if level is not None:
+            g = self._level_grid(body, part, level)
+            if height_limit is not None and height_limit < g.rim:
+                import dataclasses
+
+                g = dataclasses.replace(g, rim=height_limit)
+                self._keep(("level-limit", id(g)), g, body)
+            return g
         key = (body.uid, _part_key(body, part), height_limit)
         if key not in self._grids:
-            g = pack.container_grid(*body.mesh(part), self.res)
+            g = pack.container_grid(*body.mesh(part), self.res, supports=self._supports(body, part))
             if height_limit is not None:
                 # An open support (a pallet, a table): objects rest on whatever geometry is under them and may span
                 # its gaps (between deck boards); only the cells outside its footprint are blocked.
@@ -1097,9 +1157,13 @@ class Scene:
     def fill(self, container: Body, items: Iterable["Instance"], part=None, max_items: int | None = None,
              height_limit: float | None = None, turns: int = 4, stop_after_misses: int | None = None,
              min_support: float = 0.0, region: dict | None = None, rotations: str | None = None,
-             inset: float = 0.0, heap: str | float = "piled", arrange: str = "neat") -> Report:
+             inset: float = 0.0, heap: str | float = "piled", arrange: str = "neat", level=None,
+             _left: list | None = None) -> Report:
         """Pack items into a container (or one of its parts): each where its middle rests lowest, nearer the wall
-        among equals; items that don't fit are skipped. `height_limit` (world y) replaces the rim, for open
+        among equals; items that don't fit are skipped. `level`: a level from `shelves()` (a shelf, a tier of a rack,
+        a tilted deck), or a list of them filled in turn (what does not fit one goes on to the next): items go on
+        that level only, under what is over it, held in by its walls and dividers, spanning its gaps (slats, wires),
+        resting at its own height cell by cell (a tilted deck). Without it, the container's top layer is filled. `height_limit` (world y) replaces the rim, for open
         supports such as a pallet. `min_support`: share of each footprint that must rest on something (0.4 for
         boxes on a pallet: no box on a corner). `region`: one compartment from `compartments()`, the rest of the
         container blocked, heaped up to a level top over the highest point of its own floor (the back of a raked
@@ -1118,11 +1182,30 @@ class Scene:
         holder (items rest on what stands in the container, stay under what is over it). Several calls fill the same
         container further. Where several spots or poses are equally good (which corner or wall first, which way round),
         the scene's seed picks one: the same seed, the same arrangement; another seed, another one."""
+        if isinstance(level, (list, tuple)):                           # several levels: each in turn (each a call
+            import time as _time                                       # of its own in scene.reports)
+
+            left, total, notes, t0 = list(items), 0, [], _time.time()
+            for k, lv in enumerate(level):
+                if not left or (max_items is not None and total >= max_items):
+                    break
+                nxt: list = []
+                r = self.fill(container, left, part, None if max_items is None else max_items - total, height_limit,
+                              turns, stop_after_misses, min_support, None, rotations, inset, heap, arrange, lv, nxt)
+                total += r.placed
+                notes += [f"level {k + 1} (y {lv['y']:.2f}): placed {r.placed}"] + r.notes
+                left = nxt
+            r = Report("fill", total, len(left), notes, seconds=_time.time() - t0, on=container.name)
+            if _left is not None:
+                _left.extend(left)
+            return r
         limit = height_limit
         if region is not None and limit is None:
             items = list(items)
             limit = self._region_level(container, part, region, items, heap)
-        grid = self._grid(container, part, limit)
+        grid = self._grid(container, part, limit, level)
+        if level is not None:
+            limit = grid.rim
         if region is not None:
             grid = self._region_grid(container, part, limit, region)
         bin_grid = grid                                               # the bin itself, before `inset` narrows it
@@ -1136,7 +1219,8 @@ class Scene:
                 surf[:k, :] = surf[-k:, :] = np.inf
                 surf[:, :k] = surf[:, -k:] = np.inf
                 self._keep(key, pack.ContainerGrid(grid.x0, grid.z0, grid.nx, grid.nz, grid.res, grid.top, grid.bot,
-                                                   surf, grid.outside, grid.rim, grid.floor, grid.inside), container)
+                                                   surf, grid.outside, grid.rim, grid.floor, grid.inside,
+                                                   grid.own_ceiling), container)
             grid = self._grids[key]
         import numpy as np
 
@@ -1152,7 +1236,8 @@ class Scene:
         step = max(1, round(0.004 / self.res))
         inside = int(np.isfinite(grid.surface).sum())
         area, foot = inside * grid.res ** 2, grid.nx * grid.nz * grid.res ** 2
-        where = container.name + (" (part)" if part is not None else "")
+        where = container.name + (" (part)" if part is not None else "") + (
+            f" (level y {level['y']:.2f})" if level is not None else "")
         log.debug("fill: %s: inside %d cm2 of a %d cm2 footprint, floor at y %.3f, rim at %.3f%s", where,
                   round(area * 1e4), round(foot * 1e4), grid.floor, grid.rim,
                   ", a shelf or part above" if ceiling is not None else "")
@@ -1168,8 +1253,11 @@ class Scene:
         if getattr(grid, "empty", None) is None:                     # the container as it was before any fill()
             grid.empty = grid.surface.copy()
         reasons: dict[str, int] = {}
-        for inst in items:
+        items = list(items)
+        for n_, inst in enumerate(items):
             if max_items is not None and placed >= max_items or (stop_after_misses and misses >= stop_after_misses):
+                if _left is not None:
+                    _left.extend(items[n_:])
                 break
             profs = self._oriented(inst, rotations) if rotations else self._item(inst, turns)
             why: dict = {}
@@ -1188,6 +1276,8 @@ class Scene:
                 log.debug("fill: %s: %s skipped: %s%s", where, inst.slug.split("/")[-1], reason,
                           f" ({size[0] * 1000:.0f} x {size[1] * 1000:.0f} x {size[2] * 1000:.0f} mm, W x H x D)"
                           if size is not None else "")
+                if _left is not None:
+                    _left.append(inst)
                 continue
             misses = 0
             pack.raise_surface(grid, spot)
@@ -1213,7 +1303,7 @@ class Scene:
              spread: float | None = None, batch: int = 1, orientation: str = "random", tumble: float = 0.0,
              seconds: float = 3.0, height_limit: float | None = None, timestep: float = 0.002,
              density: float | None = None, friction: float | None = None, rolling: float | None = None,
-             jostle: float = 1.5) -> Report:
+             jostle: float = 1.5, level: dict | None = None) -> Report:
         """Pour items onto or into a holder, as a bin of parcels is tipped out or a handful of screws is dropped into a
         tote: each item starts at a random orientation `drop_height` above what is already under it, falls, tumbles
         and comes to rest against the holder, the other items and anything fixed around (a wall, an upright): a loose
@@ -1234,6 +1324,7 @@ class Scene:
         (0: no jostle). `density`, `friction` and `rolling` do nothing since the stage became the source of physics,
         and go in 2.0 (a DeprecationWarning when given): mass by `to_stage(density=)`, friction by the stage's
         materials. Always MuJoCo, also with engine "isaac" (PhysX then rests and checks the heap, on the same stage).
+        `level` (from shelves()): pour onto that level (a shelf under another, a rack's tier), under what is over it.
         Needs MuJoCo (pip install 'generator-jukebox[mujoco]', or [isaac] inside Isaac Sim)."""
         import numpy as np
 
@@ -1244,9 +1335,9 @@ class Scene:
                           "heap is poured on the stage's own masses and materials (to_stage(density=))",
                           DeprecationWarning, stacklevel=2)
         items = list(items)
-        grid = self._grid(holder, part)                                 # a container: pour inside its walls
+        grid = self._grid(holder, part, level=level)                    # a container: pour inside its walls
         usable = np.isfinite(grid.surface) & ~grid.outside
-        if usable.sum() < 0.3 * np.isfinite(grid.top).sum():           # an open support (a shelf, a pallet, a table)
+        if level is None and usable.sum() < 0.3 * np.isfinite(grid.top).sum():   # an open support (a shelf, a table)
             grid = self._grid(holder, part, height_limit=1e9)
             usable = np.isfinite(grid.surface) & ~grid.outside
         if not usable.any():
@@ -1522,8 +1613,9 @@ class Scene:
         return r
 
     def scatter(self, surface: Body, items: Iterable["Instance"], region, gap: float = 0.03, tries: int = 200,
-                part=None, min_tilt: float = 15.0, orientation: str = "any") -> Report:
+                part=None, min_tilt: float = 15.0, orientation: str = "any", level: dict | None = None) -> Report:
         """Spread items on a flat surface inside `region` = (xmin, xmax, zmin, zmax), random turn about the vertical,
+        on the holder's top layer or on one `level` from shelves() (a shelf under another, a rack's tier),
         at least `gap` apart (footprint to footprint), never on top of each other. Each item rests in one of its
         stable poses, drawn by how often a dropped object lands that way: physics decides them (`_stable`), the item
         set down alone on a flat floor, kept in a pose it comes to rest in and stays in through a push it would have
@@ -1537,7 +1629,7 @@ class Scene:
         import numpy as np
 
         items = list(items)
-        grid = self._grid(surface, part, height_limit=1e9)
+        grid = self._grid(surface, part, height_limit=1e9, level=level)
         # The bare support's own top, not the surface with what earlier calls put on it: a second scatter() on the
         # same surface must stay off the first one's items and keep its gap to them, like the first one's own.
         if not np.isfinite(grid.top).any():
@@ -1764,7 +1856,7 @@ class Scene:
             log.debug("%s: floor raised in %d cells by other things standing there (max %.0f mm)", holder.name,
                       n, 1000 * float((raised[inside] - surf[inside]).max()))
         out = pack.ContainerGrid(grid.x0, grid.z0, grid.nx, grid.nz, grid.res, grid.top, grid.bot, raised,
-                                 grid.outside, grid.rim, grid.floor, grid.inside) if n else grid
+                                 grid.outside, grid.rim, grid.floor, grid.inside, grid.own_ceiling) if n else grid
         ceil = np.where(inside, ceil, np.inf)
         return out, (ceil if np.isfinite(ceil).any() else None)
 
@@ -2151,14 +2243,16 @@ class Scene:
             policies = sorted({str(by[k].meta.get("policy")) for k in g})
             log.warning("check: %d touching items fail the bump together (%s): %s", len(g), "/".join(policies), ", ".join(g))
 
-    def stack(self, surface: Body, items: Iterable["Instance"], at, part=None, yaw_deg: float = 0.0) -> Report:
-        """One item on top of the other at `at` = (x, z): each comes to rest on what is already there, so plates
+    def stack(self, surface: Body, items: Iterable["Instance"], at, part=None, yaw_deg: float = 0.0,
+              level: dict | None = None) -> Report:
+        """One item on top of the other at `at` = (x, z), on the holder's top layer or on one `level` from shelves():
+        each comes to rest on what is already there, so plates
         stack and bowls nest by their own shapes. `yaw_deg` turns the items about the vertical from as made, the
         same way as `add(yaw_deg=)`: a single item with `at` and `yaw_deg` is how a script sets one object at an
         exact spot and direction (a fork beside a plate, its handle towards the seat). The footprint of the turned
         item is centred on `at`. Each item rests on what the scene's map has under it there (the surface, objects
         already placed by any helper, other fixed things); one that something overhead would hold down is skipped."""
-        grid = self._grid(surface, part, height_limit=1e9)
+        grid = self._grid(surface, part, height_limit=1e9, level=level)
         placed = skipped = 0
         notes = []
         for inst in items:
@@ -2181,7 +2275,8 @@ class Scene:
         self._report(r, on=surface.name)
         return r
 
-    def compartments(self, container: Body, part=None, min_area: float = 0.002, min_width: float = 0.02) -> list[dict]:
+    def compartments(self, container: Body, part=None, min_area: float = 0.002, min_width: float = 0.02,
+                     level: dict | None = None) -> list[dict]:
         """The separate pockets of a container (the compartments of a cutlery tray, the cells of a crate, the bins
         of a produce table), found from the scene map: areas of floor that walls enclose, its own walls and those of
         any fixed thing set in it (an organiser in a drawer). A pocket's floor is one continuous surface, at its own
@@ -2191,10 +2286,11 @@ class Scene:
         between an insert and the walls). Each: id, x/z extent, area, floor height (its median), depth (its lowest
         walls over its floor), sorted left to right then back to front. `fill(region=)` heaps a pocket up to a level
         top set from its own floor and walls. Seen from above: a pocket under another level of the holder (a rack's lower
-        tiers) is found only where nothing covers it."""
+        tiers) is found only where nothing covers it, unless `level` (from shelves()) names that level: then the
+        pockets of that level, under whatever is over it."""
         import numpy as np
 
-        g = self._grid(container, part)
+        g = self._grid(container, part, level=level)
         mapped, ceil = self._container_map(g, container, part, placed=False)
         top = np.where(np.isfinite(mapped.surface), np.maximum(g.top, mapped.surface), g.top)
         # Narrow gaps in a floor (between slats, at a joint) are closed at the level of what is around them.
@@ -2299,10 +2395,13 @@ class Scene:
             mine = label == region["id"]
             g = pack.ContainerGrid(base.x0, base.z0, base.nx, base.nz, base.res, base.top, base.bot,
                                    np.where(mine, base.surface, np.inf), base.outside, base.rim,
-                                   base.floor, int(mine.sum()))
+                                   base.floor, int(mine.sum()), base.own_ceiling)
             self._keep(key, g, container)
         return self._grids[key]
 
+    SHELF_WIDTH = 0.05       # m: a level holds a square this wide (a wall's top edge, a rail, a frame's bar do not)
+    LEVEL_JOIN = 0.005       # m: support areas this close in height are one level...
+    LEVEL_COVER = 0.25       # ...if together they cover this share of their outline (not the feet at a rack's ends)
     HEAPS = {"neat": 1.0, "piled": 1.5, "overpiled": 3.0}  # fill(region=, heap=): item heights over the floor's top
 
     def _region_level(self, container: Body, part, region: dict, items, heap="piled") -> float | None:
@@ -2459,8 +2558,10 @@ class Scene:
         of its parts, or `inf` where nothing of it is: a counter, a rack's or a fridge's top); lowered, on the scene
         map, to a fixed thing of any body over most of the level (a board the script added, a cabinet over a
         counter). Found from
-        the geometry: levels where a large flat area of the mesh sits (not a thick board's underside). The
-        holder may be turned by a multiple of 90 degrees (the extents are along the scene's axes); a front lip is
+        the geometry: each level is a connected area of the holder's surfaces with open space over them (a wall, a
+        rail or a thick board's underside is none; a tilted deck is one level, `y` its low edge and `rise` how much
+        higher its back is), of at least `min_area`, a 5 cm square fitting in it; areas at one height are one level (the halves of a
+        shelf a post splits) when they cover a quarter of their outline. The holder may be turned by a multiple of 90 degrees (the extents are along the scene's axes); a front lip is
         looked for only on a holder as made, its front facing +Z."""
         import numpy as np
 
@@ -2468,81 +2569,70 @@ class Scene:
         facing = abs(math.degrees(math.atan2(container.pose[0, 2], container.pose[2, 2]))) <= 1.0
         pts, tris = container.mesh(part)
         s = self._mesh_samples(pts, tris)
-        lo, hi = np.percentile(s[:, 0], [10, 90]), np.percentile(s[:, 2], [10, 90])
-        inner = s[(s[:, 0] > lo[0]) & (s[:, 0] < lo[1]) & (s[:, 2] > hi[0]) & (s[:, 2] < hi[1])]
-        bins = np.round(inner[:, 1] / 0.002).astype(int)
-        levels, found = [], []
-        vals, counts = np.unique(bins, return_counts=True)
-        cell_area = (self.res / 4) ** 2 * 4                            # samples are about res/4 apart (merged)
-        for v, c in zip(vals, counts):
-            band = inner[np.abs(bins - v) <= 1]
-            area = len(np.unique(np.floor(band[:, [0, 2]] / self.res), axis=0)) * self.res ** 2
-            if area >= min_area and (not levels or v * 0.002 - levels[-1]["y"] > 0.03):
-                # The top face of the support: a glass panel is 8 mm thick, and its lowest band is its underside.
-                slab = inner[(inner[:, 1] >= v * 0.002 - 0.002) & (inner[:, 1] <= v * 0.002 + 0.012)]
-                xz = band[:, [0, 2]]
-                levels.append(dict(y=float(np.percentile(slab[:, 1], 90)), x=(float(np.percentile(xz[:, 0], 2)),
-                                                                  float(np.percentile(xz[:, 0], 98))),
-                                   z=(float(np.percentile(xz[:, 1], 2)), float(np.percentile(xz[:, 1], 98)))))
-                found.append((v, area))
-        # A thicker support (a board of 2 or 3 cm): its top is more than those 12 mm above its underside, and within
-        # the 3 cm in which no second level is looked for. The level is raised to a face in that range when the face
-        # is about as large as the level and is not a level of its own (a shelf on a frame is; a front rail or a lip
-        # is not large). The levels themselves stay as found.
-        for k, (v, area) in enumerate(found):
-            y = levels[k]["y"]
-            above = levels[k + 1]["y"] if k + 1 < len(levels) else math.inf
-            for u in vals[(vals * 0.002 > y + 0.004) & (vals * 0.002 <= v * 0.002 + 0.03) & (vals * 0.002 < above - 0.004)][::-1]:
-                face = inner[np.abs(bins - u) <= 1]
-                if len(np.unique(np.floor(face[:, [0, 2]] / self.res), axis=0)) * self.res ** 2 >= 0.7 * area:
-                    levels[k]["y"] = float(np.percentile(face[:, 1], 90))
-                    break
-        # A level whose next level is a few centimetres up, the space between inside the holder's own solid, is the
-        # underside of a thick board (a counter top, a fridge's ceiling), not a shelf: counted from above, as a ray
-        # coming down would, an odd number of the holder's surfaces over most of it.
-        cell = np.floor(s[:, [0, 2]] / self.res).astype(np.int64)
-        keys = cell[:, 0] * 1_000_003 + cell[:, 1]
-        order = np.argsort(keys, kind="stable")
-        ks, ys = keys[order], s[order, 1]
-        keep = []
-        for k, (v, _) in enumerate(found):
-            y = levels[k]["y"]
-            if k + 1 < len(levels) and levels[k + 1]["y"] - y <= 0.06:
-                band = inner[np.abs(bins - v) <= 1]
-                pick = band[np.linspace(0, len(band) - 1, min(len(band), 200)).astype(int)]
-                pk = np.floor(pick[:, [0, 2]] / self.res).astype(np.int64)
-                pk = pk[:, 0] * 1_000_003 + pk[:, 1]
-                odd = 0
-                for key in pk:
-                    col = ys[np.searchsorted(ks, key):np.searchsorted(ks, key, "right")]
-                    col = np.sort(col[col > y + 0.003])[::-1]
-                    n = int(len(col) > 0) + int((np.diff(col) < -1.5 * self.res).sum()) if len(col) else 0
-                    odd += n % 2
-                if odd >= 0.8 * len(pk):
-                    log.debug("shelves: %s: y %.3f is the underside of a board %d mm thick: not a level",
-                              container.name, y, round((levels[k + 1]["y"] - y) * 1000))
-                    continue
-            keep.append(k)
-        levels, found = [levels[k] for k in keep], [found[k] for k in keep]
-        # Each level's extent, grown over all of the holder's samples to the shelf's edges or the first wall: the
-        # middle 80 % used to find the levels would cut every shelf short.
-        for k, (v, _) in enumerate(found):
-            above = levels[k + 1]["y"] if k + 1 < len(levels) else math.inf
-            levels[k]["x"], levels[k]["z"] = self._level_extent(s, v * 0.002 - 0.003, levels[k]["y"], above,
-                                                                levels[k]["x"], levels[k]["z"])
+        # The levels: the holder's support areas (_supports: surfaces with open space over them, a tilted deck one
+        # area) of at least `min_area` that hold a SHELF_WIDTH square (not a wall's top edge, not a rail).
+        sup = self._supports(container, part)
+        r = sup.res
+        k = max(1, int(math.ceil(self.SHELF_WIDTH / r)))
+        found = []                                                     # (median height, cells) per area kept
+        for a in range(int(sup.area.max()) + 1 if len(sup.y) else 0):
+            m = sup.area == a
+            if m.sum() * r * r < min_area:
+                continue
+            cj, ci = sup.j[m], sup.i[m]
+            mask = np.zeros((cj.max() - cj.min() + 1, ci.max() - ci.min() + 1), bool)
+            mask[cj - cj.min(), ci - ci.min()] = True
+            if mask.shape[0] < k or mask.shape[1] < k:
+                continue
+            c = np.pad(np.cumsum(np.cumsum(mask, 0), 1), ((1, 0), (1, 0)))
+            if not ((c[k:, k:] - c[:-k, k:] - c[k:, :-k] + c[:-k, :-k]) == k * k).any():
+                continue
+            found.append((float(np.median(sup.y[m])), m))
+        # Areas at one height (within LEVEL_JOIN: the two halves of a shelf a post splits, a frame's four stretchers)
+        # are one level, as a shelf is one level however many pieces it has.
+        found.sort(key=lambda f: f[0])
+        groups = []
+        for y, m in found:
+            if groups and y - groups[-1][0] <= self.LEVEL_JOIN:
+                groups[-1][1] |= m
+                groups[-1][2] += 1
+            else:
+                groups.append([y, m.copy(), 1])
+        levels = []
+        for _, m, n in groups:
+            cj, ci, ys, nxt = sup.j[m], sup.i[m], sup.y[m], np.sort(sup.to_next[m])
+            if n > 1 and m.sum() < self.LEVEL_COVER * (np.ptp(cj) + 1) * (np.ptp(ci) + 1):
+                log.debug("shelves: %d areas at y %.3f cover %d%% of their outline: no level", n, float(ys.min()),
+                          round(100 * m.sum() / ((np.ptp(cj) + 1) * (np.ptp(ci) + 1))))
+                continue
+            lo_y, hi_y = float(np.percentile(ys, 2)), float(np.percentile(ys, 98))
+            lvl = dict(y=lo_y, x=(sup.x0 + ci.min() * r, sup.x0 + (ci.max() + 1) * r),
+                       z=(sup.z0 + cj.min() * r, sup.z0 + (cj.max() + 1) * r),
+                       clear=float(nxt[len(nxt) // 4]))                 # to the level above, where it covers this one
+            if hi_y - lo_y > 0.004:                                    # a tilted deck: from its low edge up
+                lvl["rise"] = hi_y - lo_y
+            levels.append(lvl)
+        levels.sort(key=lambda a: a["y"])
+        # Each level's extent: as found, less a strip under a bar over its edge (a door bin's), see _level_extent.
+        for k_, a in enumerate(levels):
+            above = levels[k_ + 1]["y"] if k_ + 1 < len(levels) else math.inf
+            a["x"], a["z"] = self._level_extent(s, a["y"] - 0.003, a["y"] + a.get("rise", 0.0), above, a["x"], a["z"])
         full = None
-        for a, b in zip(levels, levels[1:] + [None]):
-            if b:
-                a["clear"] = b["y"] - a["y"]
-            else:                                                      # the top level: to the holder's lowest
-                if part is not None and full is None:                  # geometry over it, all of its parts (a fridge's
-                    full = self._mesh_samples(*container.mesh())   # liner top is under its shell)
-                f = s if part is None else full
-                over = f[(f[:, 0] > a["x"][0]) & (f[:, 0] < a["x"][1]) & (f[:, 2] > a["z"][0]) & (f[:, 2] < a["z"][1])
-                         & (f[:, 1] > a["y"] + 0.01)]
-                a["clear"] = float(over[:, 1].min() - a["y"]) if len(over) else math.inf   # nothing: open
-            mapped = self._clear_on_map(a)                          # the next level's own board (up to 3 cm
-            if mapped < a["clear"] - 0.03:                              # thick) is not a lower ceiling
+        for a in levels:
+            if math.isinf(a["clear"]) and part is not None:            # no level of the part over most of it: what
+                if full is None:                                       # all of the holder's parts have over it, cell
+                    full = self._supports(container)                   # by cell (a fridge's liner top is under its
+                fx, fz = full.x0 + (full.i + 0.5) * r, full.z0 + (full.j + 0.5) * r   # shell; a bin's own walls at
+                on = ((fx > a["x"][0]) & (fx < a["x"][1]) & (fz > a["z"][0]) & (fz < a["z"][1])   # its edges are
+                      & (np.abs(full.y - a["y"]) <= a.get("rise", 0.0) + 0.01))                    # over none of it)
+                if on.any():
+                    over = np.sort(np.where(np.isfinite(full.to_next[on]), full.to_next[on], full.clear[on]))
+                    a["clear"] = float(over[len(over) // 4]) + float(np.median(full.y[on])) - a["y"]
+            # On the map, from the level's top (its own board, just above its low edge, is no ceiling): the next
+            # level's own board (up to 3 cm thick) is not a lower ceiling.
+            top = a.get("rise", 0.0) + 0.005
+            mapped = self._clear_on_map(dict(a, y=a["y"] + top, clear=a["clear"] - top)) + top
+            if mapped < a["clear"] - 0.03:
                 a["clear"] = mapped
             # A lip or rail rising above the shelf near its front (glass shelves have one, wire racks a raised front
             # rail): the usable depth ends at its inner face, so items pushed to the front stand behind it.
@@ -2559,6 +2649,28 @@ class Scene:
                       f"{'open' if math.isinf(a['clear']) else '%d mm clear' % round(a['clear'] * 1000)}{', lip %d mm' % round(a['lip'] * 1000) if 'lip' in a else ''})"
                       for a in levels))
         return levels
+
+    def _supports(self, holder: Body, part=None, min_open: float = pack.MIN_OPEN) -> "pack.Supports":
+        """The holder's supports, grouped into connected areas (pack.supports, pack.support_areas): every surface of
+        its shapes (the colliders, what the physics sees) with at least `min_open` of open space over it, less those
+        inside one of its closed parts (a thick board's underside). Kept until the holder moves."""
+        import numpy as np
+
+        key = (holder.uid, _part_key(holder, part), "supports", round(min_open, 4), holder.pose.tobytes())
+        if key not in self._grids:
+            pts, tris = holder.mesh(part)
+            sup = pack.supports(self._mesh_samples(pts, tris), self.res, min_open)
+            idx = (list(part) if isinstance(part, (set, frozenset, list, tuple)) else
+                   [k for k, (n, _, _) in enumerate(holder.parts)
+                    if part is None or isinstance(part, Region) or (part(n) if callable(part) else n.startswith(part))])
+            R, t = holder.pose[:3, :3], holder.pose[:3, 3]
+            parts = [(np.asarray(holder.parts[k][1], float) @ R.T + t, holder.parts[k][2]) for k in idx]
+            dropped = pack.drop_solid(sup, pack.solid_spans(parts, self.res, (sup.x0, sup.z0)))
+            n = pack.support_areas(sup)
+            log.debug("supports: %s: %d cells of support in %d areas (%d inside closed parts left out)", holder.name,
+                      len(sup.y), n, dropped)
+            self._grids[key] = sup                                      # the holder alone: nothing placed raises it
+        return self._grids[key]
 
     def _clear_on_map(self, level: dict) -> float:
         """The clear height over a level on the scene map: the height of the lowest fixed thing, of any body, over
@@ -2667,7 +2779,7 @@ class Scene:
         if key not in self._grids:
             # Near the shelf only: the shelf, its lip and rails, anything standing on it. The shelf above is the
             # clear height's business; inside this slice its underside would read as an obstacle everywhere.
-            y0, y1 = shelf["y"] - 0.006, shelf["y"] + min(0.04, shelf["clear"] - 0.01)
+            y0, y1 = shelf["y"] - 0.006, shelf["y"] + shelf.get("rise", 0.0) + min(0.04, shelf["clear"] - 0.01)
             s = fixed.samples(self.res, x, z, (y0, y1))
             if not len(s[np.abs(s[:, 1] - shelf["y"]) < 0.006]):
                 raise ValueError(f"rows: {container.name} has no surface at y {shelf['y']:.3f} m: pass a shelf "
@@ -2722,13 +2834,25 @@ class Scene:
         """The frontmost free spot for an item in its lane (grid column I), from `z` (its front) back to the shelf's
         back: (front z, grid row J, rest height), or None. Free: it rests on the shelf (not on something standing
         there), under the clear height and under whatever hangs over it."""
+        import numpy as np
+
         d, h = prof.grid.nz * self.res, prof.height - prof.base
         expected = shelf["y"] - prof.base
+        tilted = shelf.get("rise", 0.0) > 0.004 and getattr(self, "_rows_holder", None) is not None
+        lvl = self._level_grid(self._rows_holder, None, shelf) if tilted else None
         at = z                                          # where something stands, the item is tried further back
         while at - d >= shelf["z"][0]:
             J = int(round((at - d - slab.z0) / self.res))
             rest = self._rest_at(slab, prof, I, J)
-            if not (rest is None or rest > expected + 0.006 or rest + h > shelf["y"] + shelf["clear"] - 0.003
+            if lvl is not None:                         # a tilted shelf: its own height under the item, not its front's
+                x0 = slab.x0 + I * self.res
+                i0, i1 = int((x0 - lvl.x0) / lvl.res), int(math.ceil((x0 + prof.grid.nx * self.res - lvl.x0) / lvl.res))
+                j0, j1 = int((at - d - lvl.z0) / lvl.res), int(math.ceil((at - lvl.z0) / lvl.res))
+                under = lvl.surface[max(0, j0):max(0, j1), max(0, i0):max(0, i1)]
+                under = under[np.isfinite(under)]
+                expected = (float(under.max()) if under.size else shelf["y"]) - prof.base
+            if not (rest is None or rest > expected + 0.006 or rest + h > shelf["y"] + shelf.get("rise", 0.0)
+                    + shelf["clear"] - 0.003
                     or (slab.ceiling[J + prof.cj, I + prof.ci] < rest + prof.top + 0.003).any()):
                 return at, J, rest
             at -= self.res
@@ -2745,6 +2869,7 @@ class Scene:
         any height, under whatever else of the scene is over them. Lanes that don't fit across, items too tall for the clear height or past the back are skipped.
         The holder must stand as made, its front facing +Z (not turned)."""
         self._need_yaw("rows", container, 0)
+        self._rows_holder = container                                  # _row_spot reads a tilted shelf's own layer
         slab = self._with_placed(self._slab(container, shelf), container, shelf["y"])
         placed = skipped = blocked = tall = back = 0
         x = shelf["x"][0] + side_margin

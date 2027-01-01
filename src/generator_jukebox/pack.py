@@ -242,6 +242,9 @@ class ContainerGrid(Grid):
     rim: float
     floor: float
     inside: int
+    # Per cell, the underside of a part of the holder hanging over its floor there (a tap's arm over a basin, a
+    # basket's handle): objects stay under it. None: nothing of the holder hangs over its floor.
+    own_ceiling: "np.ndarray | None" = None
 
 
 def _disk_filter(a: "np.ndarray", k: int, op) -> "np.ndarray":
@@ -289,17 +292,260 @@ def spill_levels(top: "np.ndarray") -> "np.ndarray":
     return level
 
 
-def container_grid(pts, tris, res: float, rim_band: float = 0.02, min_depth: float = 0.005) -> ContainerGrid:
+OVERHANG_GAP = 0.05      # m: open space under a part of a holder for it to hang over the floor, not be the floor
+OVERHANG_SHARE = 0.25    # an area over more of the footprint than this (a lid, a roof) stays what the grid sees
+MIN_OPEN = 0.02      # m: open space over a surface for it to be a support (not the inside of a collision piece)
+AREA_SLOPE = 25.0    # degrees: steepest a support may rise and stay one area (a tilted deck, not a sloped glass end)
+AREA_JOIN = 0.012    # m: gaps a support area is joined across (between slats, the wires of a rack)
+
+
+@dataclass
+class Supports:
+    """A holder's supports, per cell of an x/z grid (`res` metres, origin x0, z0): every surface of it with open space
+    above, several per cell where it has several levels. One entry per support: its cell (j, i), its top `y`, the
+    open height above it to the holder's next surface there (`clear`, inf where nothing of the holder is), the height
+    to the next support above it in its cell (`to_next`: the top of the shelf above, inf where there is none), and
+    the connected area it belongs to (`area`, see support_areas; -1 before)."""
+    x0: float
+    z0: float
+    nx: int
+    nz: int
+    res: float
+    j: "np.ndarray"
+    i: "np.ndarray"
+    y: "np.ndarray"
+    clear: "np.ndarray"
+    area: "np.ndarray"
+    to_next: "np.ndarray | None" = None
+
+
+def supports(samples, res: float, min_open: float = MIN_OPEN, origin: tuple[float, float] | None = None) -> Supports:
+    """The supports in a holder's surface samples (see surface_samples; world frame, y up): per cell, its samples from
+    the top down are grouped into surfaces (gaps over 1.5 cells apart); a surface is a support when the open space
+    over it, to the next surface up (or nothing), is at least `min_open`. A wall seen from above is one surface, its
+    top edge a support only with open space over it (and a few cells wide: it makes no area); the bottom face of a
+    shelf, with the shelf's own inside over it, is none."""
+    import numpy as np
+
+    s = np.asarray(samples, dtype=np.float64)
+    if origin is None:
+        x0 = math.floor(s[:, 0].min() / res) * res if len(s) else 0.0
+        z0 = math.floor(s[:, 2].min() / res) * res if len(s) else 0.0
+    else:
+        x0, z0 = origin
+    if not len(s):
+        e = np.zeros(0)
+        return Supports(x0, z0, 1, 1, res, e.astype(int), e.astype(int), e, e, e.astype(int), e)
+    nx = max(1, math.ceil((s[:, 0].max() - x0) / res + 1e-9))
+    nz = max(1, math.ceil((s[:, 2].max() - z0) / res + 1e-9))
+    i = np.floor((s[:, 0] - x0) / res).astype(np.int64)
+    j = np.floor((s[:, 2] - z0) / res).astype(np.int64)
+    ok = (i >= 0) & (j >= 0) & (i < nx) & (j < nz)
+    i, j, y = i[ok], j[ok], s[ok, 1]
+    k = j * nx + i
+    order = np.lexsort((-y, k))                                       # by cell, each from the top down
+    k, y = k[order], y[order]
+    cell_start = np.r_[True, k[1:] != k[:-1]]
+    new = cell_start | np.r_[True, (y[:-1] - y[1:]) > 1.5 * res]     # a new surface
+    starts = np.flatnonzero(new)
+    top = y[starts]                                                   # each surface's top and bottom
+    bot = np.minimum.reduceat(y, starts)
+    kc = k[starts]
+    first = cell_start[starts]                                        # the highest surface of its cell
+    above_bot = np.r_[np.inf, bot[:-1]]                               # the bottom of the surface over it
+    clear = np.where(first, np.inf, above_bot - top)
+    keep = clear >= min_open
+    kc, top, clear = kc[keep], top[keep], clear[keep]
+    same = np.r_[False, kc[1:] == kc[:-1]]                             # the support above it in its cell
+    to_next = np.where(same, np.r_[np.inf, top[:-1]] - top, np.inf)
+    return Supports(x0, z0, nx, nz, res, (kc // nx).astype(np.int64), (kc % nx).astype(np.int64), top, clear,
+                    np.full(len(top), -1, dtype=np.int64), to_next)
+
+
+def support_areas(sup: Supports, slope: float = AREA_SLOPE, join: float = AREA_JOIN) -> int:
+    """Groups `sup`'s supports into connected areas, numbered from 0 in `sup.area`; returns how many. Two supports are
+    one area when their cells are at most `join` apart along x or z and their heights differ by no more than a rise
+    of `slope` degrees over the distance between them, at most `slope` degrees plus a millimetre: a tilted deck is one area, a slatted floor too; a
+    shelf and the floor under it are two."""
+    import numpy as np
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    n = len(sup.y)
+    if not n:
+        return 0
+    key = sup.j * sup.nx + sup.i
+    order = np.argsort(key, kind="stable")
+    ks = key[order]
+    reach = max(1, int(round(join / sup.res)))
+    step = sup.res * math.tan(math.radians(slope))
+    rows, cols = [], []
+    for dj, di in [(0, d) for d in range(1, reach + 1)] + [(d, 0) for d in range(1, reach + 1)]:
+        jj, ii = sup.j + dj, sup.i + di
+        inside = (jj < sup.nz) & (ii < sup.nx)
+        nk = jj * sup.nx + ii
+        lo = np.searchsorted(ks, nk, "left")
+        cnt = np.where(inside, np.searchsorted(ks, nk, "right") - lo, 0)
+        a = np.repeat(np.arange(n), cnt)                                # every pair (support, neighbour's support)
+        pos = np.repeat(lo, cnt) + (np.arange(cnt.sum()) - np.repeat(np.cumsum(cnt) - cnt, cnt))
+        b = order[pos]
+        m = np.abs(sup.y[b] - sup.y[a]) <= step * (dj + di) + 0.001
+        rows.append(a[m])
+        cols.append(b[m])
+    rows, cols = np.concatenate(rows), np.concatenate(cols)
+    g = coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n))
+    count, labels = connected_components(g, directed=False)
+    sup.area = labels.astype(np.int64)
+    return int(count)
+
+
+def closed_mesh(pts, tris) -> bool:
+    """Whether a mesh is closed (every edge shared by exactly two triangles, its vertices merged to a micrometre):
+    only then does the way its faces point tell its inside from its outside."""
+    import numpy as np
+
+    t = np.asarray(tris)
+    if not len(t):
+        return False
+    _, inv = np.unique(np.round(np.asarray(pts, float) / 1e-6).astype(np.int64), axis=0, return_inverse=True)
+    t = inv.ravel()[t]
+    e = np.sort(np.concatenate([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]]), axis=1)
+    e = e[e[:, 0] != e[:, 1]]
+    _, n = np.unique(e, axis=0, return_counts=True)
+    return bool(len(n)) and bool((n == 2).all())
+
+
+def solid_spans(parts, res: float, origin: tuple[float, float]):
+    """Where closed parts are solid, per cell: (k, bottom, top) arrays, k = j * nx + i of the grid at `origin` (nx from
+    the caller, so pass the supports' grid: see drop_solid). `parts`: [(points, triangles)] in the world frame, one per
+    part. Going down a cell's column, a part's upward face enters it and its next downward face leaves it; a part that
+    is not closed (a single sheet) is left out."""
+    import numpy as np
+
+    out = []
+    for pts, tris in parts:
+        pts, tris = np.asarray(pts, float), np.asarray(tris)
+        if not len(tris) or not closed_mesh(pts, tris):
+            continue
+        a, b, c = pts[tris[:, 0]], pts[tris[:, 1]], pts[tris[:, 2]]
+        ny = np.cross(b - a, c - a)
+        ny = ny[:, 1] / np.maximum(np.linalg.norm(ny, axis=1), 1e-12)
+        faces = []
+        for sign, sel in ((1, ny > 0.02), (-1, ny < -0.02)):           # all but vertical faces: steep ones too (the
+                                                                       # underside of a tube bending down)
+            if sel.any():
+                q = surface_samples(pts, tris[sel], res)
+                faces.append(np.c_[q, np.full(len(q), sign)])
+        if faces:
+            out.append(np.concatenate(faces))
+    return out
+
+
+def drop_solid(sup: Supports, spans) -> int:
+    """Leaves out of `sup` the supports inside a closed part (the underside of a thick board, a closed base's own
+    bottom): where, in that cell, the part's nearest face above points up and its nearest face below (or at it)
+    points down. `spans`: solid_spans(). Returns how many
+    were left out."""
+    import numpy as np
+
+    if not len(sup.y) or not spans:
+        return 0
+    inside = np.zeros(len(sup.y), bool)
+    key = sup.j * sup.nx + sup.i
+    for s in spans:
+        i = np.floor((s[:, 0] - sup.x0) / sup.res).astype(np.int64)
+        j = np.floor((s[:, 2] - sup.z0) / sup.res).astype(np.int64)
+        ok = (i >= 0) & (j >= 0) & (i < sup.nx) & (j < sup.nz)
+        k, y, f = (j * sup.nx + i)[ok], s[ok, 1], s[ok, 3]
+        order = np.lexsort((y, k))                                    # by cell, from the bottom up
+        k, y, f = k[order], y[order], f[order]
+        # For each support: the part's first face above it (3 mm up: not its own face) in its cell. Cell and height
+        # in one sorted number (heights within 100 m): one search for all supports.
+        comp = k * 1000.0 + (y + 100.0)
+        first = np.searchsorted(comp, key * 1000.0 + (sup.y + 0.003 + 100.0), "right")
+        has = first < len(k)
+        has[has] = k[first[has]] == key[has]
+        # ...and its last face below (or at) it points down: enclosed from both sides. A surface of another part
+        # under this one's edge (a basin's floor under a tap's nozzle) has none of its faces below.
+        last = first - 1
+        has &= last >= 0
+        has[has] = k[last[has]] == key[has]
+        inside[has] |= (f[first[has]] > 0) & (f[last[has]] < 0)
+    n = int(inside.sum())
+    if n:
+        for name in ("j", "i", "y", "clear", "area", "to_next"):
+            setattr(sup, name, getattr(sup, name)[~inside])
+    return n
+
+
+def _under_overhangs(g: Grid, sup: Supports):
+    """Where small parts of the holder (its supports' areas, at most OVERHANG_SHARE of its footprint each: a tap's arm
+    and its hollow tube, a handle, a bar) lie over a large area with OVERHANG_GAP or more of open space over it
+    (sup, see supports): per cell, that larger area's height (the floor) and the height of what is over it (a height
+    limit), else None."""
+    import numpy as np
+
+    if sup is None or not len(sup.y) or sup.area.max() < 1:
+        return None
+    key = sup.j * sup.nx + sup.i
+    starts = np.flatnonzero(np.r_[True, key[1:] != key[:-1]])         # each cell's supports, from the top down
+    ends = np.r_[starts[1:], len(key)]
+    size = np.bincount(sup.area[sup.area >= 0], minlength=int(sup.area.max()) + 1)
+    # How much of each area is seen from above (the highest support of its cell): a basin's floor is, but for the
+    # strip under the tap; a rack's lower tier is not (the tier over it covers it): no floor under an overhang.
+    tops = sup.area[starts]
+    seen = np.bincount(tops[tops >= 0], minlength=len(size))
+    small = OVERHANG_SHARE * int(np.isfinite(g.top).sum())
+    cells, floors = [], []
+    for a, b in zip(starts[ends - starts > 1], ends[ends - starts > 1]):
+        top = size[sup.area[a]]
+        if top > small:
+            continue
+        # Under it, the supports with open space over them: the first of a large area is the floor; with none, the
+        # lowest of them (a basin's curved wall, too steep to make a large area).
+        open_ = [k for k in range(a + 1, b) if sup.clear[k] >= OVERHANG_GAP]
+        if open_:
+            open_ = [k for k in open_ if seen[sup.area[k]] >= 0.5 * size[sup.area[k]]]
+            if not open_:
+                continue
+            big = [k for k in open_ if size[sup.area[k]] > small]
+            cells.append(a)
+            floors.append(big[0] if big else open_[-1])
+    if not floors:
+        return None
+    lo = np.asarray(floors)
+    gi = np.round((sup.x0 + sup.i[lo] * sup.res - g.x0) / g.res).astype(np.int64)
+    gj = np.round((sup.z0 + sup.j[lo] * sup.res - g.z0) / g.res).astype(np.int64)
+    ok = (gi >= 0) & (gj >= 0) & (gi < g.nx) & (gj < g.nz)
+    gi, gj, lo = gi[ok], gj[ok], lo[ok]
+    if not len(lo):
+        return None
+    floor, under = np.full((g.nz, g.nx), np.nan), np.full((g.nz, g.nx), np.inf)
+    floor[gj, gi] = sup.y[lo]
+    under[gj, gi] = sup.y[lo] + sup.clear[lo]
+    return ~np.isnan(floor), floor, under
+
+
+def container_grid(pts, tris, res: float, rim_band: float = 0.02, min_depth: float = 0.005,
+                   supports: Supports | None = None) -> ContainerGrid:
     """The container's surface, rim height and inside cells, read as water would: the inside is where water poured
     in would stand at least `min_depth` deep, the rim is the level it overflows at (the lowest point of the wall it
     spills over), whatever stands higher outside it (an open box's flaps, a basket's handles), at any angle of the
     holder to the grid. Gaps up to about 1.2 cm that reach down to the floor (a drawer side stopping short of its
     front at a dovetail joint) are closed first. A holder that holds no water, or only in pockets under 5 % of its
     area (a table, a tray with no lip, a pallet), is all inside, its rim its highest point. `rim_band` is not used
-    any more (kept for callers)."""
+    any more (kept for callers). `supports` (the holder's, Scene._supports): a small part of the holder hanging over
+    its floor with open space under it (a tap's arm over a basin, a handle) is not its floor there: the grid keeps the
+    floor, and the part's underside as a height limit (`own_ceiling`)."""
     import numpy as np
 
     g = rasterize(surface_samples(pts, tris, res), res)
+    own_ceiling = None
+    hung = _under_overhangs(g, supports)
+    if hung is not None:
+        m, floor_under, underside = hung
+        g = Grid(g.x0, g.z0, g.nx, g.nz, g.res, np.where(m, floor_under, g.top), g.bot)
+        own_ceiling = np.where(m, underside, np.inf)
     top = g.top
     rim_top = float(top[np.isfinite(top)].max())
     k = max(1, int(math.ceil(0.006 / res)))
@@ -314,7 +560,14 @@ def container_grid(pts, tris, res: float, rim_band: float = 0.02, min_depth: flo
         held = np.isfinite(level) & (np.isneginf(top) | (level - top >= min_depth))   # -inf inside: a hole in it
     if (held & np.isfinite(top)).sum() >= 0.05 * np.isfinite(top).sum():   # a smaller pocket (a groove) is no inside
         outside = ~held
-        rim = float(level[held & np.isfinite(top)].max())   # over geometry only: a gap filled by the closing is no basin
+        # The water line of the largest pool, over geometry: a gap filled by the closing is no basin, and a small
+        # pocket holding water higher up (a dip on top of a tap) does not raise it.
+        from scipy import ndimage
+
+        wet = held & np.isfinite(top)
+        pools, n = ndimage.label(wet)
+        big = np.argmax(np.bincount(pools[wet])[1:]) + 1 if n else 0
+        rim = float(level[pools == big].max() if n else level[wet].max())
     else:   # holds no water (no closed wall): everything with geometry is inside, as before
         outside = np.zeros_like(held)
         q = deque((j, i) for j in range(g.nz) for i in (0, g.nx - 1))
@@ -330,7 +583,7 @@ def container_grid(pts, tris, res: float, rim_band: float = 0.02, min_depth: flo
     surface = np.where(outside, np.inf, top)
     inner = (~outside) & np.isfinite(top)
     return ContainerGrid(g.x0, g.z0, g.nx, g.nz, res, g.top, g.bot, surface, outside, rim,
-                         float(top[inner].min()) if inner.any() else rim, int((~outside).sum()))
+                         float(top[inner].min()) if inner.any() else rim, int((~outside).sum()), own_ceiling)
 
 
 def poses(size: Sequence[float], yaws: int = 4) -> list["np.ndarray"]:
@@ -432,6 +685,9 @@ def best_spot(grid: ContainerGrid, profiles: Iterable[Profile], rim_tolerance: f
         nonlocal stage
         stage = max(stage, k)
     S = grid.surface
+    own = getattr(grid, "own_ceiling", None)                           # the holder's own parts over its floor
+    if own is not None:
+        ceiling = own if ceiling is None else np.minimum(ceiling, own)
     for p in profiles:
         pnx, pnz = p.grid.nx, p.grid.nz
         ni, nj = (grid.nx - pnx) // step + 1, (grid.nz - pnz) // step + 1

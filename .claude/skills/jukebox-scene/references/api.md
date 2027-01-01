@@ -308,11 +308,13 @@ the clear height above it (to the next level; on the top level, to the holder's 
 of its parts, or `inf` where nothing of it is: a counter, a rack's or a fridge's top); lowered, on the scene
 map, to a fixed thing of any body over most of the level (a board the script added, a cabinet over a
 counter). Found from
-the geometry: levels where a large flat area of the mesh sits (not a thick board's underside). The
-holder may be turned by a multiple of 90 degrees (the extents are along the scene's axes); a front lip is
+the geometry: each level is a connected area of the holder's surfaces with open space over them (a wall, a
+rail or a thick board's underside is none; a tilted deck is one level, `y` its low edge and `rise` how much
+higher its back is), of at least `min_area`, a 5 cm square fitting in it; areas at one height are one level (the halves of a
+shelf a post splits) when they cover a quarter of their outline. The holder may be turned by a multiple of 90 degrees (the extents are along the scene's axes); a front lip is
 looked for only on a holder as made, its front facing +Z.
 
-### `Scene.compartments(container: Body, part=None, min_area: float = 0.002, min_width: float = 0.02) -> list[dict]`
+### `Scene.compartments(container: Body, part=None, min_area: float = 0.002, min_width: float = 0.02, level: dict | None = None) -> list[dict]`
 
 *method, `generator_jukebox.place`*
 
@@ -325,7 +327,8 @@ already placed are not walls. A pocket is at least `min_area` and holds a `min_w
 between an insert and the walls). Each: id, x/z extent, area, floor height (its median), depth (its lowest
 walls over its floor), sorted left to right then back to front. `fill(region=)` heaps a pocket up to a level
 top set from its own floor and walls. Seen from above: a pocket under another level of the holder (a rack's lower
-tiers) is found only where nothing covers it.
+tiers) is found only where nothing covers it, unless `level` (from shelves()) names that level: then the
+pockets of that level, under whatever is over it.
 
 ### `Scene.tallest(body: Body, prefix: str) -> list[int]`
 
@@ -348,12 +351,15 @@ in the scene (check(remove=True) takes out those that fail). `covered` and `fill
 the container's floor under an item, and of the room up to its top, after the call; a skip with the floor far
 from covered means gaps between items, not a full container. `Scene.reports` keeps them all, in order.
 
-### `Scene.fill(container: Body, items: Iterable['Instance'], part=None, max_items: int | None = None, height_limit: float | None = None, turns: int = 4, stop_after_misses: int | None = None, min_support: float = 0.0, region: dict | None = None, rotations: str | None = None, inset: float = 0.0, heap: str | float = 'piled', arrange: str = 'neat') -> Report`
+### `Scene.fill(container: Body, items: Iterable['Instance'], part=None, max_items: int | None = None, height_limit: float | None = None, turns: int = 4, stop_after_misses: int | None = None, min_support: float = 0.0, region: dict | None = None, rotations: str | None = None, inset: float = 0.0, heap: str | float = 'piled', arrange: str = 'neat', level=None, _left: list | None = None) -> Report`
 
 *method, `generator_jukebox.place`*
 
 Pack items into a container (or one of its parts): each where its middle rests lowest, nearer the wall
-among equals; items that don't fit are skipped. `height_limit` (world y) replaces the rim, for open
+among equals; items that don't fit are skipped. `level`: a level from `shelves()` (a shelf, a tier of a rack,
+a tilted deck), or a list of them filled in turn (what does not fit one goes on to the next): items go on
+that level only, under what is over it, held in by its walls and dividers, spanning its gaps (slats, wires),
+resting at its own height cell by cell (a tilted deck). Without it, the container's top layer is filled. `height_limit` (world y) replaces the rim, for open
 supports such as a pallet. `min_support`: share of each footprint that must rest on something (0.4 for
 boxes on a pallet: no box on a corner). `region`: one compartment from `compartments()`, the rest of the
 container blocked, heaped up to a level top over the highest point of its own floor (the back of a raked
@@ -373,7 +379,7 @@ holder (items rest on what stands in the container, stay under what is over it).
 container further. Where several spots or poses are equally good (which corner or wall first, which way round),
 the scene's seed picks one: the same seed, the same arrangement; another seed, another one.
 
-### `Scene.pour(holder: Body, items: Iterable['Instance'], region=None, part=None, drop_height: float = 0.3, spread: float | None = None, batch: int = 1, orientation: str = 'random', tumble: float = 0.0, seconds: float = 3.0, height_limit: float | None = None, timestep: float = 0.002, density: float | None = None, friction: float | None = None, rolling: float | None = None, jostle: float = 1.5) -> Report`
+### `Scene.pour(holder: Body, items: Iterable['Instance'], region=None, part=None, drop_height: float = 0.3, spread: float | None = None, batch: int = 1, orientation: str = 'random', tumble: float = 0.0, seconds: float = 3.0, height_limit: float | None = None, timestep: float = 0.002, density: float | None = None, friction: float | None = None, rolling: float | None = None, jostle: float = 1.5, level: dict | None = None) -> Report`
 
 *method, `generator_jukebox.place`*
 
@@ -397,13 +403,15 @@ shakes the heap) and a rest again, so an item balanced where it would not stay f
 (0: no jostle). `density`, `friction` and `rolling` do nothing since the stage became the source of physics,
 and go in 2.0 (a DeprecationWarning when given): mass by `to_stage(density=)`, friction by the stage's
 materials. Always MuJoCo, also with engine "isaac" (PhysX then rests and checks the heap, on the same stage).
+`level` (from shelves()): pour onto that level (a shelf under another, a rack's tier), under what is over it.
 Needs MuJoCo (pip install 'generator-jukebox[mujoco]', or [isaac] inside Isaac Sim).
 
-### `Scene.scatter(surface: Body, items: Iterable['Instance'], region, gap: float = 0.03, tries: int = 200, part=None, min_tilt: float = 15.0, orientation: str = 'any') -> Report`
+### `Scene.scatter(surface: Body, items: Iterable['Instance'], region, gap: float = 0.03, tries: int = 200, part=None, min_tilt: float = 15.0, orientation: str = 'any', level: dict | None = None) -> Report`
 
 *method, `generator_jukebox.place`*
 
 Spread items on a flat surface inside `region` = (xmin, xmax, zmin, zmax), random turn about the vertical,
+on the holder's top layer or on one `level` from shelves() (a shelf under another, a rack's tier),
 at least `gap` apart (footprint to footprint), never on top of each other. Each item rests in one of its
 stable poses, drawn by how often a dropped object lands that way: physics decides them (`_stable`), the item
 set down alone on a flat floor, kept in a pose it comes to rest in and stays in through a push it would have
@@ -428,11 +436,12 @@ something stands or juts out over it. On an open top (`clear` inf: a counter, a 
 any height, under whatever else of the scene is over them. Lanes that don't fit across, items too tall for the clear height or past the back are skipped.
 The holder must stand as made, its front facing +Z (not turned).
 
-### `Scene.stack(surface: Body, items: Iterable['Instance'], at, part=None, yaw_deg: float = 0.0) -> Report`
+### `Scene.stack(surface: Body, items: Iterable['Instance'], at, part=None, yaw_deg: float = 0.0, level: dict | None = None) -> Report`
 
 *method, `generator_jukebox.place`*
 
-One item on top of the other at `at` = (x, z): each comes to rest on what is already there, so plates
+One item on top of the other at `at` = (x, z), on the holder's top layer or on one `level` from shelves():
+each comes to rest on what is already there, so plates
 stack and bowls nest by their own shapes. `yaw_deg` turns the items about the vertical from as made, the
 same way as `add(yaw_deg=)`: a single item with `at` and `yaw_deg` is how a script sets one object at an
 exact spot and direction (a fork beside a plate, its handle towards the seat). The footprint of the turned
