@@ -163,3 +163,20 @@ def test_a_tote_under_a_board_of_the_scene_is_filled_as_one_layer(tmp_path):
     scene.add_box((1.0, 0.02, 1.0), (0, 0.9, 0))                      # a board of the scene high over it
     rep = scene.fill(tote, [_loaf(tmp_path)] * 8)
     assert rep.placed == 8 and not [n for n in rep.notes if n.startswith("level ")], rep.notes
+
+
+def test_a_compartment_of_a_lower_tier_is_filled_on_that_tier(tmp_path):
+    """compartments(level=) then fill(region=): the pocket of that tier, not the top layer's grid (it raised a
+    shape error: the pocket's cells were counted on the tier, the fill's grid on the top layer)."""
+    scene = Scene(Client(), assets=tmp_path / "a")
+    rack = scene.add_file(_rack(tmp_path), name="rack")
+    levels = [s for s in scene.shelves(rack) if s["clear"] > 0.1]
+    left, right = scene.compartments(rack, level=levels[0])
+    r = scene.fill(rack, [_loaf(tmp_path, size=(0.1, 0.06, 0.08))] * 30, region=left, heap="neat")
+    assert r.placed >= 4, r
+    for b in scene.placed():                                          # in the left pocket of the lowest tier
+        assert 0.1 < b.pose[1, 3] < 0.3 and b.pose[0, 3] < 0, b.pose[:3, 3]
+    again = scene.fill(rack, [_loaf(tmp_path, size=(0.1, 0.06, 0.08))] * 4, region=right, level=levels[0])
+    assert again.placed == 4 and all(b.pose[0, 3] > 0 for b in scene.placed()[r.placed:])
+    with pytest.raises(ValueError, match="another level"):
+        scene.fill(rack, [_loaf(tmp_path)], region=right, level=levels[2])

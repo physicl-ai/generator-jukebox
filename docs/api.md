@@ -325,7 +325,7 @@ height: level or sloping (a raked bin), slatted (gaps up to about 1.2 cm are clo
 it is. What stands higher than the floor around it (a divider's top, a rim board) is no pocket. Items
 already placed are not walls. A pocket is at least `min_area` and holds a `min_width` square (not the strip
 between an insert and the walls). Each: id, x/z extent, area, floor height (its median), depth (its lowest
-walls over its floor), sorted left to right then back to front. `fill(region=)` heaps a pocket up to a level
+walls over its floor), level (the one it was found on: `fill(region=)` fills it there), sorted left to right then back to front. `fill(region=)` heaps a pocket up to a level
 top set from its own floor and walls. Seen from above: a pocket under another level of the holder (a rack's lower
 tiers) is found only where nothing covers it, unless `level` (from shelves()) names that level: then the
 pockets of that level, under whatever is over it.

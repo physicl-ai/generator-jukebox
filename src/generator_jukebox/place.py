@@ -89,6 +89,13 @@ def _framed_pose(body: "Body"):
     return body.pose if f is None else f.pose(body)
 
 
+def _level_key(level):
+    """A level from shelves() as a key (None: the top layer)."""
+    if level is None:
+        return None
+    return (round(float(level["y"]), 4), *(round(float(v), 3) for v in (*level["x"], *level["z"])))
+
+
 def _frame_key():
     f = _FRAME.get()
     return None if f is None else f.key
@@ -1333,6 +1340,12 @@ class Scene:
         the scene's seed picks one: the same seed, the same arrangement; another seed, another one."""
         if spread not in ("area", "in turn"):
             raise ValueError(f"spread: 'area' or 'in turn', not {spread!r}")
+        if region is not None and region.get("level") is not None:    # a compartment of one level: that level
+            if level is None or level == "all":
+                level = region["level"]
+            elif (isinstance(level, (list, tuple)) or callable(level)
+                  or _level_key(self._one_level(container, level)) != _level_key(region["level"])):
+                raise ValueError(f"fill: region= is a compartment of another level of {container.name} than level=")
         targets = self._fill_targets(container, level, part, region)
         if isinstance(targets, list):                                  # several levels (each a call of its own in
             import time as _time                                       # scene.reports)
@@ -2541,7 +2554,7 @@ class Scene:
         it is. What stands higher than the floor around it (a divider's top, a rim board) is no pocket. Items
         already placed are not walls. A pocket is at least `min_area` and holds a `min_width` square (not the strip
         between an insert and the walls). Each: id, x/z extent, area, floor height (its median), depth (its lowest
-        walls over its floor), sorted left to right then back to front. `fill(region=)` heaps a pocket up to a level
+        walls over its floor), level (the one it was found on: `fill(region=)` fills it there), sorted left to right then back to front. `fill(region=)` heaps a pocket up to a level
         top set from its own floor and walls. Seen from above: a pocket under another level of the holder (a rack's lower
         tiers) is found only where nothing covers it, unless `level` (from shelves()) names that level: then the
         pockets of that level, under whatever is over it."""
@@ -2628,10 +2641,13 @@ class Scene:
             out.append(dict(id=n, area=round(area, 4), floor=float(np.median(top[cj, ci])), depth=round(depth, 4),
                             x=(g.x0 + ci.min() * g.res, g.x0 + (ci.max() + 1) * g.res),
                             z=(g.z0 + cj.min() * g.res, g.z0 + (cj.max() + 1) * g.res)))
+        lv = self._one_level(container, level)
+        for c in out:                              # fill(region=c) works on the level it was found on
+            c["level"] = lv
         self._labels = getattr(self, "_labels", {})
-        self._labels[(container.uid, _part_key(container, part))] = label
+        self._labels[(container.uid, _part_key(container, part), _level_key(lv))] = label
         self._rims = getattr(self, "_rims", {})
-        self._rims[(container.uid, _part_key(container, part))] = rims
+        self._rims[(container.uid, _part_key(container, part), _level_key(lv))] = rims
         out = sorted(out, key=lambda c: (round(c["x"][0], 2), c["z"][0]))
         log.debug("compartments: %s: %d found%s%s", container.name, len(out), ": " if out else
                   f" (none over {min_area * 1e4:.0f} cm2)", "; ".join(
@@ -2642,10 +2658,11 @@ class Scene:
     def _region_grid(self, container: Body, part, height_limit, region: dict):
         import numpy as np
 
-        key = (container.uid, _part_key(container, part), height_limit, "region", region["id"])
+        lk = _level_key(region.get("level"))
+        key = (container.uid, _part_key(container, part), height_limit, "region", region["id"], lk)
         if key not in self._grids:
-            base = self._grid(container, part, height_limit)
-            label = self._labels.get((container.uid, _part_key(container, part))) if hasattr(self, "_labels") else None
+            base = self._grid(container, part, height_limit, region.get("level"))
+            label = self._labels.get((container.uid, _part_key(container, part), lk)) if hasattr(self, "_labels") else None
             if label is None:
                 raise ValueError(f"fill: region= must come from compartments({container.name}, part=...) called "
                                  f"with the same part as this fill()")
@@ -2669,7 +2686,8 @@ class Scene:
         if isinstance(heap, str) and heap not in self.HEAPS:
             raise ValueError(f"fill: heap= is one of {', '.join(self.HEAPS)} or a number of item heights, not {heap!r}")
         heap = self.HEAPS[heap] if isinstance(heap, str) else float(heap)
-        fit = getattr(self, "_rims", {}).get((container.uid, _part_key(container, part)), {}).get(region["id"])
+        fit = getattr(self, "_rims", {}).get((container.uid, _part_key(container, part),
+                                              _level_key(region.get("level"))), {}).get(region["id"])
         tall = [i.dimensions.size[1] for i in items if getattr(i, "dimensions", None) is not None]
         if fit is None or not tall:
             return None
