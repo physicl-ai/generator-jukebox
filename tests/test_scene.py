@@ -1,3 +1,4 @@
+import math
 """A scene from start to finish without the service: helpers, settle(), check(), save(), and the saved stage read
 back (by USD and by usd_physics.mujoco_from_stage). The objects are small GLBs written by the test (fakes.py)."""
 import ast
@@ -738,14 +739,16 @@ def test_slots_skips_slots_something_is_already_in(scene, tmp_path):
     assert np.abs(z + 0.05).min() > 0.02, z                                     # none in the block's gap
 
 
-def test_shelves_takes_a_quarter_turn_and_refuses_any_other(scene, tmp_path):
+def test_shelves_takes_any_turn(scene, tmp_path):
     boards = {"low": ((0.5, 0.02, 0.3), (0, 0.29, 0)), "high": ((0.5, 0.02, 0.3), (0, 0.69, 0))}
     unit = _glb(tmp_path / "unit.glb", boards)
     turned = scene.shelves(scene.add_file(unit, yaw_deg=90, name="quarter"))
     assert [round(s["y"], 2) for s in turned] == [0.3, 0.7]
     assert all(s["x"][1] - s["x"][0] < s["z"][1] - s["z"][0] for s in turned)        # the long side now along z
-    with pytest.raises(ValueError, match="shelves: skew is turned 30 degrees"):
-        scene.shelves(scene.add_file(unit, yaw_deg=30, name="skew"))
+    skew = scene.shelves(scene.add_file(unit, yaw_deg=30, position=(2, 0, 0), name="skew"))
+    assert [round(s["y"], 2) for s in skew] == [0.3, 0.7]                          # the box around each board:
+    w = 0.5 * math.cos(math.radians(30)) + 0.3 * math.sin(math.radians(30))         # along x
+    assert all(abs((s["x"][1] - s["x"][0]) - w) < 0.02 for s in skew), skew
 
 
 def test_deprecated_calls_say_so(scene, tmp_path):

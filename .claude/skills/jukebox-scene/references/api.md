@@ -311,8 +311,9 @@ counter). Found from
 the geometry: each level is a connected area of the holder's surfaces with open space over them (a wall, a
 rail or a thick board's underside is none; a tilted deck is one level, `y` its low edge and `rise` how much
 higher its back is), of at least `min_area`, a 5 cm square fitting in it; areas at one height are one level (the halves of a
-shelf a post splits) when they cover a quarter of their outline. The holder may be turned by a multiple of 90 degrees (the extents are along the scene's axes); a front lip is
-looked for only on a holder as made, its front facing +Z.
+shelf a post splits) when they cover a quarter of their outline. The holder may be turned any way: a level's x/z
+extent is then the box around it along the scene's axes, and the helpers given the level (`level=`) read its
+own cells. A front lip is looked for only on a holder as made, its front facing +Z.
 
 ### `Scene.compartments(container: Body, part=None, min_area: float = 0.002, min_width: float = 0.02, level: dict | None = None) -> list[dict]`
 
@@ -351,15 +352,20 @@ in the scene (check(remove=True) takes out those that fail). `covered` and `fill
 the container's floor under an item, and of the room up to its top, after the call; a skip with the floor far
 from covered means gaps between items, not a full container. `Scene.reports` keeps them all, in order.
 
-### `Scene.fill(container: Body, items: Iterable['Instance'], part=None, max_items: int | None = None, height_limit: float | None = None, turns: int = 4, stop_after_misses: int | None = None, min_support: float = 0.0, region: dict | None = None, rotations: str | None = None, inset: float = 0.0, heap: str | float = 'piled', arrange: str = 'neat', level=None, _left: list | None = None) -> Report`
+### `Scene.fill(container: Body, items: Iterable['Instance'], part=None, max_items: int | None = None, height_limit: float | None = None, turns: int = 4, stop_after_misses: int | None = None, min_support: float = 0.0, region: dict | None = None, rotations: str | None = None, inset: float = 0.0, heap: str | float = 'piled', arrange: str = 'neat', level='all', spread: str = 'area', _left: list | None = None) -> Report`
 
 *method, `generator_jukebox.place`*
 
 Pack items into a container (or one of its parts): each where its middle rests lowest, nearer the wall
-among equals; items that don't fit are skipped. `level`: a level from `shelves()` (a shelf, a tier of a rack,
-a tilted deck), or a list of them filled in turn (what does not fit one goes on to the next): items go on
-that level only, under what is over it, held in by its walls and dividers, spanning its gaps (slats, wires),
-resting at its own height cell by cell (a tilted deck). Without it, the container's top layer is filled. `height_limit` (world y) replaces the rim, for open
+among equals; items that don't fit are skipped. `level`: which levels of the holder (from `shelves()`: a shelf,
+a tier of a rack, a tilted deck, the top): "all" (the default: its top layer and every level under it with
+room, a table's lower shelf, a rack's tiers), "top" (the top layer only), "bottom", a position (0 the lowest,
+-1 the top), a level from `shelves()`, a list of either, or a rule on a level (`lambda s: s["y"] < 1.0`). On a
+level, items stay under what is over it, held in by its walls and dividers, spanning its gaps (slats, wires),
+resting at its own height cell by cell (a tilted deck). On several, `spread` shares the items: "area" (in
+proportion to each level's floor, what does not fit one passed on to the next) or "in turn" (the lowest level
+first, what does not fit passed up); the report says what went on each. With `part` or `region` the call
+is aimed already: its top layer, unless `level` names levels. `height_limit` (world y) replaces the rim, for open
 supports such as a pallet. `min_support`: share of each footprint that must rest on something (0.4 for
 boxes on a pallet: no box on a corner). `region`: one compartment from `compartments()`, the rest of the
 container blocked, heaped up to a level top over the highest point of its own floor (the back of a raked

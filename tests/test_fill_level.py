@@ -109,3 +109,57 @@ def test_fill_on_a_slatted_lower_tier_spans_the_gaps_between_its_planks(tmp_path
     assert len(low) == 1, scene.shelves(rack)
     rep = scene.fill(rack, [_loaf(tmp_path, size=(0.12, 0.06, 0.12))] * 6, level=low[0])
     assert rep.placed == 6, rep.notes
+
+
+
+def test_fill_fills_every_level_by_default_and_level_picks_some(tmp_path):
+    scene = Scene(Client(), assets=tmp_path / "a")
+    rack = scene.add_file(_rack(tmp_path), name="rack")
+    loaf = _loaf(tmp_path)
+    rep = scene.fill(rack, [loaf] * 18)                               # no level=: all three tiers, shared by area
+    ys = [b.pose[1, 3] for b in scene.bodies if b.name.startswith("loaf")]
+    tiers = {0 if y < 0.5 else 1 if y < 0.9 else 2 for y in ys}
+    assert rep.placed == 18 and tiers == {0, 1, 2}, (rep.notes, sorted(ys))
+    assert sum(n.startswith("level ") for n in rep.notes) == 3, rep.notes
+    n0 = len(scene.bodies)
+    assert scene.fill(rack, [loaf] * 3, level="bottom").placed == 3
+    assert all(b.pose[1, 3] < 0.5 for b in scene.bodies[n0:])
+    n0 = len(scene.bodies)
+    assert scene.fill(rack, [loaf] * 3, level=1).placed == 3
+    assert all(0.5 < b.pose[1, 3] < 0.9 for b in scene.bodies[n0:])
+    n0 = len(scene.bodies)
+    assert scene.fill(rack, [loaf] * 3, level="top").placed == 3
+    assert all(b.pose[1, 3] > 0.9 for b in scene.bodies[n0:])
+    n0 = len(scene.bodies)
+    assert scene.fill(rack, [loaf] * 3, level=lambda s: s["y"] < 0.3).placed == 3
+    assert all(b.pose[1, 3] < 0.5 for b in scene.bodies[n0:])
+    with pytest.raises(ValueError, match="spread"):
+        scene.fill(rack, [loaf], spread="even")
+
+
+
+@pytest.mark.parametrize("yaw", [8, 30, 45])
+def test_a_rack_turned_any_way_has_its_levels_filled_square_to_its_walls(tmp_path, yaw):
+    scene = Scene(Client(), assets=tmp_path / "a")
+    rack = scene.add_file(_rack(tmp_path), name="rack", yaw_deg=yaw)
+    assert len([s for s in scene.shelves(rack) if s["clear"] > 0.1]) == 3
+    rep = scene.fill(rack, [_loaf(tmp_path)] * 90)                    # every level, as on a rack as made
+    ys = [b.pose[1, 3] for b in scene.placed()]
+    assert {0 if y < 0.5 else 1 if y < 0.9 else 2 for y in ys} == {0, 1, 2}, rep.notes
+    for b in scene.placed():                                          # each loaf square to the rack
+        if abs(b.pose[1, 1]) < 0.99:                                  # laid down: its turn is another axis
+            continue
+        own = math.degrees(math.atan2(b.pose[0, 2], b.pose[2, 2])) - yaw
+        assert abs((own + 45) % 90 - 45) < 0.5, own
+
+
+
+def test_a_tote_under_a_board_of_the_scene_is_filled_as_one_layer(tmp_path):
+    scene = Scene(Client(), assets=tmp_path / "a")
+    tote = scene.add_file(glb(tmp_path / "tote.glb", {
+        "floor": ((0.5, 0.01, 0.35), (0, 0.005, 0)), "f": ((0.5, 0.2, 0.01), (0, 0.1, 0.175)),
+        "b": ((0.5, 0.2, 0.01), (0, 0.1, -0.175)), "l": ((0.01, 0.2, 0.35), (-0.25, 0.1, 0)),
+        "r": ((0.01, 0.2, 0.35), (0.25, 0.1, 0))}), name="tote")
+    scene.add_box((1.0, 0.02, 1.0), (0, 0.9, 0))                      # a board of the scene high over it
+    rep = scene.fill(tote, [_loaf(tmp_path)] * 8)
+    assert rep.placed == 8 and not [n for n in rep.notes if n.startswith("level ")], rep.notes

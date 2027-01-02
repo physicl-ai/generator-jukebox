@@ -1045,6 +1045,7 @@ class Scene:
         """The holder as a container grid: its top layer (the default), or one `level` from shelves() (_level_grid),
         both read from its layers (_supports)."""
         self._sync()
+        level = self._one_level(body, level)
         if level is not None:
             g = self._level_grid(body, part, level)
             if height_limit is not None and height_limit < g.rim:
@@ -1079,11 +1080,20 @@ class Scene:
             return [i for i, (_, p, t) in enumerate(body.parts) if len(t) and part.touches(p, t)]
         return [i for i, (n, _, _) in enumerate(body.parts) if part is None or (part(n) if callable(part) else n.startswith(part))]
 
-    def _item(self, inst: "Instance", turns: int = 4):
-        if inst.hash not in self._profiles:
+    def _item(self, inst: "Instance", turns: int = 4, turn: float = 0.0):
+        key = inst.hash if not turn and turns == 4 else (inst.hash, "poses", turns, round(turn, 3))
+        if key not in self._profiles:
             pts, tris = self._item_mesh(inst)
-            self._profiles[inst.hash] = pack.item_profiles(pts, tris, self.res, turns)
-        return self._profiles[inst.hash]
+            self._profiles[key] = pack.item_profiles(pts, tris, self.res, turns, turn)
+        return self._profiles[key]
+
+    @staticmethod
+    def _holder_turn(holder: Body) -> float:
+        """How far a holder is turned off the scene's axes, in degrees (-45 to 45; 0 for a multiple of 90 degrees):
+        what fill() adds to each item's turn, so items stand square to its walls."""
+        yaw = math.degrees(math.atan2(holder.pose[0, 2], holder.pose[2, 2]))
+        off = (yaw + 45.0) % 90.0 - 45.0
+        return 0.0 if abs(off) < 0.5 else off
 
     def _upright(self, inst: "Instance", yaws: int = 1, turn: float = 0.0) -> list[pack.Profile]:
         """Profiles of the item standing as made (the registry's packaging and tableware stand upright), turned
@@ -1107,13 +1117,13 @@ class Scene:
             self._profiles[key] = out
         return self._profiles[key]
 
-    def _oriented(self, inst: "Instance", how: str, yaws: int = 4) -> list[pack.Profile]:
+    def _oriented(self, inst: "Instance", how: str, yaws: int = 4, turn: float = 0.0) -> list[pack.Profile]:
         """Profiles in a fixed orientation, turned about the vertical `yaws` times: "upside-down" (rim down, a glass
         on a dishwasher rack), "standing" (the object's longest axis vertical, cutlery in a basket) or "flat" (its
         shortest axis vertical, lying on its largest face: a book, a flat box)."""
         import numpy as np
 
-        key = (inst.hash, how, yaws)
+        key = (inst.hash, how, yaws) if not turn else (inst.hash, how, yaws, round(turn, 3))
         if key not in self._profiles:
             pts, tris = self._item_mesh(inst)
             samples = pack.surface_samples(pts, tris, self.res)
@@ -1128,7 +1138,7 @@ class Scene:
                 raise ValueError(f"unknown orientation {how!r}")
             out = []
             for k in range(yaws):
-                a = 2 * math.pi * k / yaws
+                a = 2 * math.pi * k / yaws + math.radians(turn)
                 ry = np.array([[math.cos(a), 0, math.sin(a)], [0, 1, 0], [-math.sin(a), 0, math.cos(a)]])
                 rot = ry @ base
                 g = pack.rasterize(samples, self.res, rot)
@@ -1157,13 +1167,18 @@ class Scene:
     def fill(self, container: Body, items: Iterable["Instance"], part=None, max_items: int | None = None,
              height_limit: float | None = None, turns: int = 4, stop_after_misses: int | None = None,
              min_support: float = 0.0, region: dict | None = None, rotations: str | None = None,
-             inset: float = 0.0, heap: str | float = "piled", arrange: str = "neat", level=None,
-             _left: list | None = None) -> Report:
+             inset: float = 0.0, heap: str | float = "piled", arrange: str = "neat", level="all",
+             spread: str = "area", _left: list | None = None) -> Report:
         """Pack items into a container (or one of its parts): each where its middle rests lowest, nearer the wall
-        among equals; items that don't fit are skipped. `level`: a level from `shelves()` (a shelf, a tier of a rack,
-        a tilted deck), or a list of them filled in turn (what does not fit one goes on to the next): items go on
-        that level only, under what is over it, held in by its walls and dividers, spanning its gaps (slats, wires),
-        resting at its own height cell by cell (a tilted deck). Without it, the container's top layer is filled. `height_limit` (world y) replaces the rim, for open
+        among equals; items that don't fit are skipped. `level`: which levels of the holder (from `shelves()`: a shelf,
+        a tier of a rack, a tilted deck, the top): "all" (the default: its top layer and every level under it with
+        room, a table's lower shelf, a rack's tiers), "top" (the top layer only), "bottom", a position (0 the lowest,
+        -1 the top), a level from `shelves()`, a list of either, or a rule on a level (`lambda s: s["y"] < 1.0`). On a
+        level, items stay under what is over it, held in by its walls and dividers, spanning its gaps (slats, wires),
+        resting at its own height cell by cell (a tilted deck). On several, `spread` shares the items: "area" (in
+        proportion to each level's floor, what does not fit one passed on to the next) or "in turn" (the lowest level
+        first, what does not fit passed up); the report says what went on each. With `part` or `region` the call
+        is aimed already: its top layer, unless `level` names levels. `height_limit` (world y) replaces the rim, for open
         supports such as a pallet. `min_support`: share of each footprint that must rest on something (0.4 for
         boxes on a pallet: no box on a corner). `region`: one compartment from `compartments()`, the rest of the
         container blocked, heaped up to a level top over the highest point of its own floor (the back of a raked
@@ -1182,23 +1197,41 @@ class Scene:
         holder (items rest on what stands in the container, stay under what is over it). Several calls fill the same
         container further. Where several spots or poses are equally good (which corner or wall first, which way round),
         the scene's seed picks one: the same seed, the same arrangement; another seed, another one."""
-        if isinstance(level, (list, tuple)):                           # several levels: each in turn (each a call
-            import time as _time                                       # of its own in scene.reports)
+        if spread not in ("area", "in turn"):
+            raise ValueError(f"spread: 'area' or 'in turn', not {spread!r}")
+        targets = self._fill_targets(container, level, part, region)
+        if isinstance(targets, list):                                  # several levels (each a call of its own in
+            import time as _time                                       # scene.reports)
 
-            left, total, notes, t0 = list(items), 0, [], _time.time()
-            for k, lv in enumerate(level):
-                if not left or (max_items is not None and total >= max_items):
-                    break
+            items = list(items)
+            weights = [self._target_area(container, part, t) for t in targets]
+            if spread == "area" and sum(weights) > 0:                  # the items shared by floor area
+                cuts, acc = [], 0.0
+                for w in weights:
+                    acc += w
+                    cuts.append(round(len(items) * acc / sum(weights)))
+                shares = [items[a:b] for a, b in zip([0] + cuts[:-1], cuts)]
+            else:
+                shares = [items] + [[] for _ in targets[1:]]
+            left, total, notes, t0 = [], 0, [], _time.time()
+            for k, (t, share) in enumerate(zip(targets, shares)):
+                todo = left + share
+                if not todo or (max_items is not None and total >= max_items):
+                    left = todo
+                    continue
                 nxt: list = []
-                r = self.fill(container, left, part, None if max_items is None else max_items - total, height_limit,
-                              turns, stop_after_misses, min_support, None, rotations, inset, heap, arrange, lv, nxt)
+                r = self.fill(container, todo, part, None if max_items is None else max_items - total, height_limit,
+                              turns, stop_after_misses, min_support, None, rotations, inset, heap, arrange,
+                              "top" if t is None else t, spread, nxt)
                 total += r.placed
-                notes += [f"level {k + 1} (y {lv['y']:.2f}): placed {r.placed}"] + r.notes
+                where_ = "top layer" if t is None else f"y {t['y']:.2f}"
+                notes += [f"level {k + 1} ({where_}): placed {r.placed}"] + r.notes
                 left = nxt
             r = Report("fill", total, len(left), notes, seconds=_time.time() - t0, on=container.name)
             if _left is not None:
                 _left.extend(left)
             return r
+        level = targets
         limit = height_limit
         if region is not None and limit is None:
             items = list(items)
@@ -1249,6 +1282,7 @@ class Scene:
         if arrange not in ("neat", "heap"):
             raise ValueError(f"arrange: 'neat' or 'heap', not {arrange!r}")
         neat = arrange == "neat"
+        turn = self._holder_turn(container)                            # items squared to a turned holder's walls
         placed = skipped = misses = 0
         if getattr(grid, "empty", None) is None:                     # the container as it was before any fill()
             grid.empty = grid.surface.copy()
@@ -1259,10 +1293,10 @@ class Scene:
                 if _left is not None:
                     _left.extend(items[n_:])
                 break
-            profs = self._oriented(inst, rotations) if rotations else self._item(inst, turns)
+            profs = self._oriented(inst, rotations, turn=turn) if rotations else self._item(inst, turns, turn)
             why: dict = {}
             spot = pack.best_spot(grid, profs, 0.005, step, min_support, ceiling, why=why, neat=neat and not rotations,
-                                  above_rim=neat and limit is None, rng=self.rng)
+                                  above_rim=neat and limit is None, rng=self.rng, turn=turn)
             if spot is None:
                 skipped += 1
                 misses += 1
@@ -1298,6 +1332,77 @@ class Scene:
         r = Report("fill", placed, skipped, notes, covered=covered, filled=filled)
         self._report(r, on=container.name)
         return r
+
+    def _covered_levels(self, container: Body) -> list[dict]:
+        """The levels of a holder mostly hidden from above by the holder itself (a table's lower shelf, a rack's lower
+        tiers, the shelves of a fridge): what its top layer does not reach. Not a tote's floor with something of the
+        scene high over it. Kept per holder and pose."""
+        cache = self.__dict__.setdefault("_covered", {})
+        key = (container.uid, container.pose.tobytes())
+        if key not in cache:
+            import numpy as np
+
+            sup = self._supports(container)
+            cell = sup.j * sup.nx + sup.i
+            is_top = np.zeros(len(cell), bool)                         # the highest support of its cell: seen
+            is_top[np.flatnonzero(np.r_[True, cell[1:] != cell[:-1]]) if len(cell) else []] = True   # from above
+            fx, fz = sup.x0 + (sup.i + 0.5) * sup.res, sup.z0 + (sup.j + 0.5) * sup.res
+            found = []
+            for s in self.shelves(container):
+                if s["clear"] <= 0.05:
+                    continue
+                m = ((sup.y >= s["y"] - 0.01) & (sup.y <= s["y"] + s.get("rise", 0.0) + 0.01) & (fx > s["x"][0])
+                     & (fx < s["x"][1]) & (fz > s["z"][0]) & (fz < s["z"][1]))
+                if m.any() and is_top[m].mean() < 0.5:                 # mostly under the holder's own geometry
+                    found.append(s)
+            cache[key] = found
+        return cache[key]
+
+    def _levels(self, container: Body) -> list[dict]:
+        """Every level of a holder with room over it, lowest first (the top last)."""
+        return sorted((s for s in self.shelves(container) if s["clear"] > 0.05), key=lambda s: s["y"])
+
+    def _one_level(self, container: Body, level):
+        """A `level=` naming one level, as a level dict, or None for the top layer: "top", "bottom", a position, a
+        dict from shelves()."""
+        if level is None or level == "top" or isinstance(level, dict):
+            return None if level == "top" else level
+        levels = self._levels(container)
+        if level == "bottom":
+            level = 0
+        if isinstance(level, int) and not isinstance(level, bool):
+            if not levels:
+                raise ValueError(f"level: {container.name} has no level (shelves() finds none)")
+            try:
+                return levels[level]
+            except IndexError:
+                raise ValueError(f"level={level}: {container.name} has {len(levels)} levels") from None
+        raise ValueError(f"level: one level here (\"top\", \"bottom\", a position, a level from shelves()), "
+                         f"not {level!r}")
+
+    def _fill_targets(self, container: Body, level, part, region):
+        """What fill() fills: one target (None: the top layer; a level dict) or a list of them, lowest first."""
+        if level is None or level == "all":
+            if part is not None or region is not None:                 # aimed already: as before
+                return None
+            under = self._covered_levels(container)
+            return sorted(under, key=lambda s: s["y"]) + [None] if under else None
+        if callable(level) and not isinstance(level, dict):
+            chosen = [s for s in self._levels(container) if level(s)]
+            if not chosen:
+                raise ValueError(f"level: no level of {container.name} matches the rule")
+            return chosen if len(chosen) > 1 else chosen[0]
+        if isinstance(level, (list, tuple)):
+            chosen = [self._one_level(container, lv) for lv in level]
+            return chosen if len(chosen) > 1 else chosen[0]
+        return self._one_level(container, level)
+
+    def _target_area(self, container: Body, part, target) -> float:
+        """A fill target's floor area: the top layer's inside or a level's cells to rest on."""
+        import numpy as np
+
+        g = self._grid(container, part) if target is None else self._level_grid(container, part, target)
+        return float((np.isfinite(g.surface) & ~g.outside).sum()) * g.res ** 2
 
     def pour(self, holder: Body, items: Iterable["Instance"], region=None, part=None, drop_height: float = 0.3,
              spread: float | None = None, batch: int = 1, orientation: str = "random", tumble: float = 0.0,
@@ -2561,11 +2666,11 @@ class Scene:
         the geometry: each level is a connected area of the holder's surfaces with open space over them (a wall, a
         rail or a thick board's underside is none; a tilted deck is one level, `y` its low edge and `rise` how much
         higher its back is), of at least `min_area`, a 5 cm square fitting in it; areas at one height are one level (the halves of a
-        shelf a post splits) when they cover a quarter of their outline. The holder may be turned by a multiple of 90 degrees (the extents are along the scene's axes); a front lip is
-        looked for only on a holder as made, its front facing +Z."""
+        shelf a post splits) when they cover a quarter of their outline. The holder may be turned any way: a level's x/z
+        extent is then the box around it along the scene's axes, and the helpers given the level (`level=`) read its
+        own cells. A front lip is looked for only on a holder as made, its front facing +Z."""
         import numpy as np
 
-        self._need_yaw("shelves", container, 90)                       # extents are along the scene's axes
         facing = abs(math.degrees(math.atan2(container.pose[0, 2], container.pose[2, 2]))) <= 1.0
         pts, tris = container.mesh(part)
         s = self._mesh_samples(pts, tris)

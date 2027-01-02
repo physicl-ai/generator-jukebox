@@ -618,13 +618,18 @@ class Profile:
     base: float
 
 
-def item_profiles(pts, tris, res: float, yaws: int = 4) -> list[Profile]:
+def item_profiles(pts, tris, res: float, yaws: int = 4, turn: float = 0.0) -> list[Profile]:
+    """The object's poses (poses()) rasterized; `turn` (degrees about the vertical) added to each, to square them to
+    a holder turned that way."""
     import numpy as np
 
     size = pts.max(0) - pts.min(0)
     samples = surface_samples(pts, tris, res)
+    t = math.radians(turn)
+    ry = np.array([[math.cos(t), 0, math.sin(t)], [0, 1, 0], [-math.sin(t), 0, math.cos(t)]])
     out = []
     for rot in poses(size, yaws):
+        rot = ry @ rot if turn else rot
         g = rasterize(samples, res, rot)
         cj, ci = np.nonzero(np.isfinite(g.top))
         out.append(Profile(g, rot, ci, cj, g.bot[cj, ci], g.top[cj, ci], float(g.top[cj, ci].max()),
@@ -663,7 +668,7 @@ def _footprint_views(A, p, nj: int, ni: int, step: int):
 
 def best_spot(grid: ContainerGrid, profiles: Iterable[Profile], rim_tolerance: float = 0.005, step: int = 1,
               min_support: float = 0.0, ceiling: "np.ndarray | None" = None, clearance: float = 0.005,
-              why: "dict | None" = None, neat: bool = False, above_rim: bool = False, rng=None):
+              why: "dict | None" = None, neat: bool = False, above_rim: bool = False, rng=None, turn: float = 0.0):
     """Where one object (any of its poses) rests with its middle lowest, or None. The middle, not the lowest point:
     a long fruit standing on the floor beats one lying across the top. Among equals, nearer the wall, so the first
     objects don't take the middle and leave no room. `step` in cells. `min_support`: the share of the object's
@@ -675,8 +680,12 @@ def best_spot(grid: ContainerGrid, profiles: Iterable[Profile], rim_tolerance: f
     container's floor (within FLOOR_BAND), never on other objects: a top-up item that cannot stand is skipped. `above_rim`: an object may stand out of the top when at least ABOVE_RIM_INSIDE of
     its height is inside (a bottle in a tote); what is overhead (`ceiling`) still limits it. `rng` (a random.Random):
     among the spots and poses within TIE of the best (which corner or wall, which way round), one drawn from it, so a
-    seed gives its own arrangement; None: the first of them, always the same."""
+    seed gives its own arrangement; None: the first of them, always the same. `turn`: the container's turn about the
+    vertical (degrees): "square to the walls" is measured in its frame."""
     import numpy as np
+
+    t = math.radians(turn)
+    unturn = np.array([[math.cos(t), 0, -math.sin(t)], [0, 1, 0], [math.sin(t), 0, math.cos(t)]])
 
     best = None
     stage = -1
@@ -734,7 +743,8 @@ def best_spot(grid: ContainerGrid, profiles: Iterable[Profile], rim_tolerance: f
             ok &= rest + p.base <= grid.floor + FLOOR_BAND
             if not ok.any():
                 continue
-        if neat and np.abs(np.abs(p.rot) - np.round(np.abs(p.rot))).max() > 1e-3:
+        own = unturn @ p.rot if turn else p.rot                        # the pose in the container's frame
+        if neat and np.abs(np.abs(own) - np.round(np.abs(own))).max() > 1e-3:
             turned += SQUARE_PREF                                      # square to the walls, unless turned fits better
         score = np.where(ok, rest + (p.base + p.height) / 2 - off * 0.02 + turned, np.inf)
         if rng is not None:

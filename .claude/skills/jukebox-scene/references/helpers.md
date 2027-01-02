@@ -42,6 +42,7 @@ if len(check["passed"]) < 6:
 | The arrangement | Helper | Not this one, because |
 |---|---|---|
 | Loose items packed into a container until full (groceries in a tote, screws in a bin, cutlery in a drawer) | `fill` | `scatter` never stacks; `pour` is messier |
+| Items on the levels of a holder with several (a rack's tiers, a table's lower shelf, a cabinet's shelves, a tilted display deck) | `fill` (every level by default; `level=` picks some) | `scatter` stays on the top layer |
 | A loose heap made by falling (parcels tipped onto a shelf, a handful of fasteners) | `pour` | `fill` packs tidily, lowest spot first |
 | Items spread apart on a flat surface (a table for picking) | `scatter` | `fill` on a flat surface piles them together |
 | Front-facing rows on a shelf (fridge, supermarket shelf) | `rows` (with `shelves`) | `fill` ignores facing and lanes |
@@ -71,7 +72,7 @@ it, so build the scene in the order a person would: one call per layer or per pa
 | A drawer organiser | `compartments` once; one `fill(..., region=compartment)` per kind | `2_helpers/07_compartments_drawer.py` |
 | A storage pod | one `fill(pod, items, part=bin_parts, height_limit=bin_ceiling)` per bin | `4_scenes/01_goods_to_person.py` |
 
-- **Aim each call with `part=` or `region=`.** On a container, `scatter` uses the holder's highest surface (an open
+- **Aim each call with `level=`, `part=` or `region=`.** On a container, `scatter` uses the holder's highest surface (an open
   box's flap tips) unless `part=box(...)` selects the floor (below).
 - **Flat items: `fill(..., rotations="flat")`.** Without it, `fill` keeps items as made, turned about the vertical
   (only long items, at least 1.8 times longer than wide, are also tried lying), so a book stands on end. With it,
@@ -92,6 +93,32 @@ it, so build the scene in the order a person would: one call per layer or per pa
 - `scene.add_file(path, position=..., up="auto", units="auto")`: the user's own GLB, glTF, USD, OBJ, STL or PLY.
 - `add(..., colliders="fine")` for thin features that must keep their shape (a wire rack's wires).
 - Placing a holder is scene layout, done by the script; placing the items is the helpers' job.
+
+## Holders with several levels: `level=`
+
+`shelves(holder)` lists every level a holder has: each deck, tier, shelf and top, with its height `y`, its extent,
+its `clear` height up to what is over it, and `rise` for a tilted deck. `fill` fills all of them by default: its top
+layer and every level under it with room (a table's lower shelf, a rack's tiers, a cabinet's shelves), the items
+shared by floor area, each level under what is over it, held in by its walls and dividers, across its gaps (slats,
+wires), on its slope. The report says what went on each level. `level=` chooses:
+
+```python
+scene.fill(rack, bread)                                   # every level, shared by floor area
+scene.fill(table, produce, level="top")                   # the top layer only
+scene.fill(table, crates, level="bottom")                 # the lowest level: a table's lower shelf
+scene.fill(rack, bread, level=[0, 1])                     # by position, lowest first (-1: the top)
+scene.fill(rack, bread, level=lambda s: s["y"] < 1.0)     # by a rule on what shelves() gives
+scene.fill(rack, bread, spread="in turn")                 # the lowest level first, what does not fit passed up
+```
+
+- Different items on different levels: one call each, with its `level=`.
+- Choose levels by position, height or clear height, never by the generator's part names: `shelves()` reads the
+  geometry.
+- `scatter`, `stack`, `pour` and `compartments` work on the top layer unless `level=` names one ("top", "bottom", a
+  position, a level from `shelves()`); `rows(holder, lanes, shelf)` takes a level from `shelves()`.
+- With `part=` or `region=`, `fill` works where they aim, unless `level=` names levels.
+- No hand-made slab (`part=box(...)` at a shelf's height) for a level `shelves()` found: it misses a tilted deck's
+  slope, the dividers and what is over the level.
 
 ## Selecting part of a holder: `part=`
 
