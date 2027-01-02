@@ -8,7 +8,7 @@ from .physx_engine import engine_here
 
 __all__ = ["Client", "Dimensions", "Fill", "Instance", "ObjectType", "ParametricError", "Placement", "Scene", "box",
            "engine_here", "format_families", "show_logs", "tray_boxes"]
-__version__ = "1.1.0"    # the one place the version is written: pyproject.toml reads it from here
+__version__ = "1.2.0"    # the one place the version is written: pyproject.toml reads it from here
 
 
 def __getattr__(name: str):
