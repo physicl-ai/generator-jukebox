@@ -26,6 +26,7 @@ Needs numpy and scipy; settle and check need MuJoCo (the `mujoco` extra) or a ru
 from __future__ import annotations
 
 import collections
+import contextvars
 import json
 import logging
 import math
@@ -46,6 +47,101 @@ UPRIGHT = 10.0     # degrees: scatter(orientation=...) keeps poses whose own up 
 ORIENTATIONS = ("any", "upright", "upside-down", "on-side")
 
 log = logging.getLogger(__name__)
+
+# The frame a helper works in (_Frame), set while it runs (_in_frame): None for a holder as made.
+_FRAME: "contextvars.ContextVar[_Frame | None]" = contextvars.ContextVar("holder_frame", default=None)
+
+
+class _Frame:
+    """A holder's own frame: the scene turned back about the holder's origin by the holder's turn about the
+    vertical, so the holder stands as made in it. Every helper reads the scene in its holder's frame (Body.mesh, the
+    fixed map, placed items' cells) and places there; what it places is turned back to the scene (_place). `F` maps
+    the scene to the frame, `inv` back; `own` is the holder's pose in its frame, exact (no rounding of the turn)."""
+
+    def __init__(self, holder: "Body", yaw: float):
+        import numpy as np
+
+        P, o = holder.pose, holder.pose[:3, 3]
+        c, s_ = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+        Ry = np.array([[c, 0.0, s_], [0.0, 1.0, 0.0], [-s_, 0.0, c]])          # the holder's turn
+        self.F, self.inv = np.eye(4), np.eye(4)
+        self.F[:3, :3], self.F[:3, 3] = Ry.T, o - Ry.T @ o
+        self.inv[:3, :3], self.inv[:3, 3] = Ry, o - Ry @ o
+        self.own = self.F @ P
+        if abs(P[1, 1] - 1.0) < 1e-9:                                  # turned about the vertical only: exactly
+            self.own[:3, :3] = np.eye(3)                               # as made
+        self.own[:3, 3] = o
+        self.uid, self.yaw, self.key = holder.uid, yaw, (holder.uid, P.tobytes())
+
+    @staticmethod
+    def of(holder: "Body") -> "_Frame | None":
+        """The holder's frame, or None when it stands as made (no turn about the vertical)."""
+        yaw = math.degrees(math.atan2(holder.pose[0, 2], holder.pose[2, 2]))
+        return None if abs(yaw) < 1e-6 else _Frame(holder, yaw)
+
+    def pose(self, body: "Body"):
+        return self.own if body.uid == self.uid else self.F @ body.pose
+
+
+def _framed_pose(body: "Body"):
+    """A body's pose in the frame the current helper works in (the scene's own outside helpers)."""
+    f = _FRAME.get()
+    return body.pose if f is None else f.pose(body)
+
+
+def _frame_key():
+    f = _FRAME.get()
+    return None if f is None else f.key
+
+
+def _in_frame(fn):
+    """Run a helper in its holder's frame (its first argument): see _Frame. Calls within it on the same holder stay
+    in that frame."""
+    import functools
+
+    @functools.wraps(fn)
+    def run(self, *a, **k):
+        holder = a[0] if a else next(iter(k.values()))
+        cur = _FRAME.get()
+        if cur is not None and cur.uid == holder.uid and cur.key == (holder.uid, holder.pose.tobytes()):
+            return fn(self, *a, **k)
+        new = _Frame.of(holder)
+        if new is None and cur is None:
+            return fn(self, *a, **k)
+        token = _FRAME.set(new)
+        try:
+            return fn(self, *a, **k)
+        finally:
+            _FRAME.reset(token)
+    return run
+
+
+class _FramedDict(dict):
+    """A cache whose keys are told apart by the frame they were made in (a holder's grid in its frame)."""
+
+    def _k(self, key):
+        return (_frame_key(), key)
+
+    def __getitem__(self, key):
+        return dict.__getitem__(self, self._k(key))
+
+    def __setitem__(self, key, value):
+        dict.__setitem__(self, self._k(key), value)
+
+    def __contains__(self, key):
+        return dict.__contains__(self, self._k(key))
+
+    def __delitem__(self, key):
+        dict.__delitem__(self, self._k(key))
+
+    def get(self, key, default=None):
+        return dict.get(self, self._k(key), default)
+
+    def setdefault(self, key, default=None):
+        return dict.setdefault(self, self._k(key), default)
+
+    def pop(self, key, *default):
+        return dict.pop(self, self._k(key), *default)
 LOOSE = {"fill", "scatter", "pour"}  # policies whose items are loose: they may turn as they settle (check())     # generator_jukebox.place: silent unless the script configures logging
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -103,7 +199,8 @@ class Body:
             if not len(t):
                 raise ValueError(f"{self.name}: no collider for part {part!r}")
             if world:
-                p = p @ self.pose[:3, :3].T + self.pose[:3, 3]
+                P = _framed_pose(self)
+                p = p @ P[:3, :3].T + P[:3, 3]
             return p, t
         keep = [self.parts[i] for i in idx]
         pts, tris, base = [], [], 0
@@ -113,7 +210,8 @@ class Body:
             base += len(p)
         p, t = np.concatenate(pts), np.concatenate(tris)
         if world:
-            p = p @ self.pose[:3, :3].T + self.pose[:3, 3]
+            P = _framed_pose(self)
+            p = p @ P[:3, :3].T + P[:3, 3]
         return p, t
 
 
@@ -134,7 +232,8 @@ class Region:
         if not len(t):
             raise ValueError(f"{body.name}: no triangle {'outside' if outside else 'inside'} {self}")
         if world:
-            p = p @ body.pose[:3, :3].T + body.pose[:3, 3]
+            P = _framed_pose(body)
+            p = p @ P[:3, :3].T + P[:3, 3]
         return p, t
 
     def touches(self, pts, tris) -> bool:
@@ -404,7 +503,7 @@ class FixedMap:
     def __init__(self, bodies: Sequence[Body]):
         import numpy as np
 
-        tris, uid, part = [], [], []
+        tris, uid, part, local, self.bodies = [], [], [], [], {}
         for b in bodies:
             if not b.static:
                 continue
@@ -417,11 +516,14 @@ class FixedMap:
                     continue
                 w = np.asarray(v, float) @ b.pose[:3, :3].T + b.pose[:3, 3]
                 tris.append(w[np.asarray(t)])
+                local.append(np.asarray(v, float)[np.asarray(t)])
+                self.bodies[b.uid] = b
                 uid.append(np.full(len(t), b.uid))
                 part.append(np.full(len(t), k))
         self.T = np.concatenate(tris) if tris else np.zeros((0, 3, 3))
         self.uid = np.concatenate(uid) if uid else np.zeros(0, int)
         self.part = np.concatenate(part) if part else np.zeros(0, int)
+        self.local = np.concatenate(local) if local else np.zeros((0, 3, 3))   # each triangle in its body's frame
         self.lo, self.hi = (self.T.min(1), self.T.max(1)) if len(self.T) else (np.zeros((0, 3)), np.zeros((0, 3)))
 
     def tags(self) -> "np.ndarray":
@@ -432,6 +534,32 @@ class FixedMap:
     def key(bodies: Sequence[Body]):
         """What the map depends on: each fixed body and its pose."""
         return tuple((b.uid, b.pose.tobytes()) for b in bodies if b.static)
+
+    def window(self, x: tuple[float, float], z: tuple[float, float]) -> "np.ndarray":
+        """The triangles over the x/z window (in the current helper's frame: the box around it in the scene)."""
+        import numpy as np
+
+        f = _FRAME.get()
+        if f is not None:
+            c = np.array([[x[0], 0, z[0]], [x[1], 0, z[0]], [x[0], 0, z[1]], [x[1], 0, z[1]]]) @ f.inv[:3, :3].T
+            c += f.inv[:3, 3]
+            x, z = (c[:, 0].min(), c[:, 0].max()), (c[:, 2].min(), c[:, 2].max())
+        return (self.hi[:, 0] > x[0]) & (self.lo[:, 0] < x[1]) & (self.hi[:, 2] > z[0]) & (self.lo[:, 2] < z[1])
+
+    def framed(self, m) -> "np.ndarray":
+        """The triangles selected by mask `m`, in the current helper's frame (from each body's own geometry)."""
+        import numpy as np
+
+        f = _FRAME.get()
+        if f is None:
+            return self.T[m]
+        out, U = np.empty((int(m.sum()), 3, 3)), self.uid[m]
+        L = self.local[m]
+        for u in np.unique(U):
+            P = f.pose(self.bodies[int(u)])
+            sel = U == u
+            out[sel] = L[sel] @ P[:3, :3].T + P[:3, 3]
+        return out
 
     def samples(self, res: float, x: tuple[float, float], z: tuple[float, float], y: tuple[float, float],
                 keep=None, with_tag: bool = False) -> "np.ndarray":
@@ -446,11 +574,10 @@ class FixedMap:
         # Triangles are split down to the band's height, never below the sampling step: a band thinner than that (a
         # rounding error can make one of zero height) would have them split on every pass, doubling those across it.
         band = max(y[1] - y[0], res)
-        m = ((self.hi[:, 0] > x[0]) & (self.lo[:, 0] < x[1]) & (self.hi[:, 2] > z[0]) & (self.lo[:, 2] < z[1])
-             & (self.hi[:, 1] > y[0]) & (self.lo[:, 1] < y[1]))
+        m = self.window(x, z) & (self.hi[:, 1] > y[0]) & (self.lo[:, 1] < y[1])
         if keep is not None:
             m &= keep
-        T, U = self.T[m], self.tags()[m]
+        T, U = self.framed(m), self.tags()[m]
         for _ in range(24):
             ty = T[:, :, 1]
             k = (ty.max(1) > y[0]) & (ty.min(1) < y[1])
@@ -501,12 +628,12 @@ class Scene:
         self.name, self.seed = name, seed                              # also the root of the ids in scene.json
         self.bodies: list[Body] = []
         self.reports: list[Report] = []
-        self._grids: dict[Any, Any] = {}
+        self._grids: dict[Any, Any] = _FramedDict()
         # What stands on each holder (see _occupy): every height map of a holder is raised by what any helper put
         # there, so helpers see each other's items. {holder.uid: (holder, [[item, x, z, top, low] ...])}
         self._marks: dict[int, tuple[Body, list[list]]] = {}
         self._cells: dict[int, tuple] = {}                             # placed items' footprints (_placed_cells)
-        self._poured: dict[int, tuple] = {}                            # poured item -> its holder's name, support, floor
+        self._poured: dict[int, tuple] = {}                            # poured item -> its holder's name, support, floor, frame
         self._grid_holder: dict[int, Body] = {}                       # id(height map) -> its holder
         self._marks_stale = False                                     # items moved or left since they were noted
         self._fixed: "FixedMap | None" = None                         # every fixed body's geometry (see _fixed_map)
@@ -625,6 +752,9 @@ class Scene:
         T = np.eye(4)
         T[:3, :3] = R
         T[:3, 3] = origin
+        f = _FRAME.get()
+        if f is not None:                                              # placed in the holder's frame
+            T = f.inv @ T
         path = self._file(inst)
         n = max(len(self.bodies), getattr(self, "_serial", 0))        # never reused, even after a body is taken out
         self._serial = n + 1
@@ -699,15 +829,14 @@ class Scene:
 
     # -- shared geometry -----------------------------------------------------------------------------------------
     @staticmethod
-    def _need_yaw(helper: str, holder: Body, step: float) -> None:
-        """Refuse a holder turned in a way the helper does not handle: it works along the scene's axes, and on a
-        holder turned otherwise it would place wrongly without saying so."""
-        yaw = math.degrees(math.atan2(holder.pose[0, 2], holder.pose[2, 2]))
-        off = abs(yaw) if step == 0 else abs((yaw + step / 2) % step - step / 2)
-        if off > 1.0 or abs(holder.pose[1, 1] - 1.0) > 1e-3:
-            raise ValueError(f"{helper}: {holder.name} is turned {yaw:.0f} degrees; {helper}() works on a holder "
-                             + ("as made (its front facing +Z)" if step == 0 else f"turned by a multiple of {step:.0f} degrees")
-                             + ": place the holder that way, or use fill() or scatter(), which take any turn")
+    def _need_yaw(helper: str, holder: Body, step: float = 0) -> None:
+        """Refuse a tilted holder (turned about a horizontal axis): helpers work on a level holder. A turn about the
+        vertical is none in the holder's own frame, where every helper works (_in_frame)."""
+        P = _framed_pose(holder)
+        tilt = math.degrees(math.acos(max(-1.0, min(1.0, float(P[1, 1])))))
+        if tilt > 0.1:
+            raise ValueError(f"{helper}: {holder.name} is tilted {tilt:.0f} degrees; {helper}() works on a level "
+                             "holder (turned any way about the vertical)")
 
     def _keep(self, key, grid, holder: Body):
         """Cache a height map of a holder, raised by what already stands on that holder."""
@@ -786,7 +915,8 @@ class Scene:
                 del self._marks[h]
                 continue
             marks[:] = [[m[0], None, None, None, None] for m in marks if m[0].uid in here]
-        self._grids = {k: v for k, v in self._grids.items() if not hasattr(v, "surface")}
+        for k in [k for k, v in dict.items(self._grids) if hasattr(v, "surface")]:
+            dict.__delitem__(self._grids, k)
         self._grid_holder.clear()
 
     def _fixed_map(self) -> FixedMap:
@@ -801,8 +931,10 @@ class Scene:
         the cell's centre), the item's lowest and highest point there. Kept until the item moves."""
         import numpy as np
 
-        key = (body.uid, body.pose.tobytes())
-        if self._cells.get(body.uid, (None,))[0] != key:
+        fk = _frame_key()
+        slot = body.uid if fk is None else (body.uid, fk)
+        key = (body.uid, body.pose.tobytes(), fk)
+        if self._cells.get(slot, (None,))[0] != key:
             pts, tris = body.mesh()
             sm = pack.surface_samples(pts, tris, self.res) if len(tris) else pts
             if not len(sm):
@@ -815,8 +947,8 @@ class Scene:
                 np.maximum.at(top, inv, sm[:, 1])
                 np.minimum.at(bot, inv, sm[:, 1])
                 cells = ((u[:, 0] + 0.5) * self.res, (u[:, 1] + 0.5) * self.res, bot, top)
-            self._cells[body.uid] = (key, cells)
-        return self._cells[body.uid][1]
+            self._cells[slot] = (key, cells)
+        return self._cells[slot][1]
 
     def _fixed_columns(self, r: float, x0: float, z0: float, floor, upto: float, keep=None, rise: float = 0.003,
                        cut=None):
@@ -874,7 +1006,7 @@ class Scene:
         flat = (hi - lo) <= 0.5 * r                                     # a top face; taller is a side face's slice
         # A lone top face stands on the support only if its part reaches down to it (a riser, rollers through a
         # floor); otherwise it is a thin plate overhead (a glass shelf, a crisper's cover).
-        m = (fm.hi[:, 0] > x0) & (fm.lo[:, 0] < x0 + nx * r) & (fm.hi[:, 2] > z0) & (fm.lo[:, 2] < z0 + nz * r)
+        m = fm.window((x0, x0 + nx * r), (z0, z0 + nz * r))
         tg, inv = np.unique(fm.tags()[m], return_inverse=True)
         low = np.full(len(tg), np.inf)
         np.minimum.at(low, inv, fm.lo[m, 1])
@@ -1091,7 +1223,8 @@ class Scene:
     def _holder_turn(holder: Body) -> float:
         """How far a holder is turned off the scene's axes, in degrees (-45 to 45; 0 for a multiple of 90 degrees):
         what fill() adds to each item's turn, so items stand square to its walls."""
-        yaw = math.degrees(math.atan2(holder.pose[0, 2], holder.pose[2, 2]))
+        P = _framed_pose(holder)                                       # 0 in the holder's own frame
+        yaw = math.degrees(math.atan2(P[0, 2], P[2, 2]))
         off = (yaw + 45.0) % 90.0 - 45.0
         return 0.0 if abs(off) < 0.5 else off
 
@@ -1164,6 +1297,7 @@ class Scene:
         return (grid.x0 + I * grid.res - prof.grid.x0, rest, grid.z0 + J * grid.res - prof.grid.z0)
 
     # -- policies ------------------------------------------------------------------------------------------------
+    @_in_frame
     def fill(self, container: Body, items: Iterable["Instance"], part=None, max_items: int | None = None,
              height_limit: float | None = None, turns: int = 4, stop_after_misses: int | None = None,
              min_support: float = 0.0, region: dict | None = None, rotations: str | None = None,
@@ -1263,7 +1397,9 @@ class Scene:
         k = int(math.ceil(0.03 / bin_grid.res))
         cells = np.isfinite(bin_grid.surface)
         cells = pack._disk_filter(pack._disk_filter(cells, k, np.maximum), k, np.minimum) | cells
-        home = dict(holder=container.uid, pose=container.pose.copy(), x0=bin_grid.x0, z0=bin_grid.z0,
+        f_ = _FRAME.get()
+        home = dict(holder=container.uid, pose=container.pose.copy(), frame=None if f_ is None else f_.F.copy(),
+                    x0=bin_grid.x0, z0=bin_grid.z0,
                     res=bin_grid.res, inside=cells, top=bin_grid.top, floor=bin_grid.floor)
         grid, ceiling = self._container_map(grid, container, part)    # what stands in it, what is over it
         step = max(1, round(0.004 / self.res))
@@ -1338,7 +1474,7 @@ class Scene:
         tiers, the shelves of a fridge): what its top layer does not reach. Not a tote's floor with something of the
         scene high over it. Kept per holder and pose."""
         cache = self.__dict__.setdefault("_covered", {})
-        key = (container.uid, container.pose.tobytes())
+        key = (container.uid, container.pose.tobytes(), _frame_key())
         if key not in cache:
             import numpy as np
 
@@ -1404,6 +1540,7 @@ class Scene:
         g = self._grid(container, part) if target is None else self._level_grid(container, part, target)
         return float((np.isfinite(g.surface) & ~g.outside).sum()) * g.res ** 2
 
+    @_in_frame
     def pour(self, holder: Body, items: Iterable["Instance"], region=None, part=None, drop_height: float = 0.3,
              spread: float | None = None, batch: int = 1, orientation: str = "random", tumble: float = 0.0,
              seconds: float = 3.0, height_limit: float | None = None, timestep: float = 0.002,
@@ -1417,7 +1554,7 @@ class Scene:
         rest there), so the rested poses are the placed poses, and later helpers see the heap. If to_stage() was not
         called, the stage is built here with its defaults, as settle() does.
 
-        `region` = (xmin, xmax, zmin, zmax) where items start (world x/z; default: the holder's support, or a
+        `region` = (xmin, xmax, zmin, zmax) where items start (in the holder's frame; default: the holder's support, or a
         container's inside). `spread` (metres): items start around the region's centre within that radius (a tighter
         pile) instead of anywhere in it. `batch`: how many fall at once (more is messier). `orientation`: "random"
         (any), "upright" (as made, turned about the vertical). `tumble` (rad/s): a spin as they fall. `height_limit`
@@ -1473,9 +1610,12 @@ class Scene:
                              [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
                              [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
 
-        def world_points(b):
+        frame = _FRAME.get()
+
+        def world_points(b):                                           # in the holder's frame, as the region
             shapes = b.colliders if b.colliders is not None else [(-1, *b.mesh(world=False, visual=True))]
-            return np.concatenate([np.asarray(v, float) for _, v, _ in shapes]) @ b.pose[:3, :3].T + b.pose[:3, 3]
+            P = _framed_pose(b)
+            return np.concatenate([np.asarray(v, float) for _, v, _ in shapes]) @ P[:3, :3].T + P[:3, 3]
 
         surf: dict[int, tuple] = {}
 
@@ -1485,8 +1625,9 @@ class Scene:
                 v, t = b.mesh(world=False)
                 surf[b.uid] = [pack.surface_samples(v, t, self.res) if len(t) else np.asarray(v, float), None, None]
             kept = surf[b.uid]
-            if kept[1] != b.pose.tobytes():
-                kept[1:] = [b.pose.tobytes(), kept[0] @ b.pose[:3, :3].T + b.pose[:3, 3]]
+            P = _framed_pose(b)
+            if kept[1] != P.tobytes():
+                kept[1:] = [P.tobytes(), kept[0] @ P[:3, :3].T + P[:3, 3]]
             return kept[2]
 
         def top_under(x0, x1, z0, z1, others, lim):
@@ -1608,7 +1749,9 @@ class Scene:
                     if room < base:
                         continue                                       # does not fit under what is overhead
                     y = min(base + drop_height, room) - lo[1]
-                    b.pose[:3, :3], b.pose[:3, 3] = R, (cx, y, cz)
+                    T = np.eye(4)
+                    T[:3, :3], T[:3, 3] = R, (cx, y, cz)
+                    b.pose[:] = T if frame is None else frame.inv @ T      # its start, back in the scene
                     others.append(surface(b))                          # the next one in the batch starts above it
                     new.append(b)
                     break
@@ -1672,8 +1815,12 @@ class Scene:
             for b in near:                                             # knocked off what it stood on?
                 low = float(world_points(b)[:, 1].min())
                 if b.meta.get("policy") == "pour" and b.uid in self._poured:
-                    on, (sx0, sx1, sz0, sz1), under = self._poured[b.uid]
-                    c = world_points(b).mean(0)
+                    on, (sx0, sx1, sz0, sz1), under, F_ = self._poured[b.uid]
+                    c = world_points(b).mean(0)                        # in the frame it was poured in
+                    if frame is not None:
+                        c = frame.inv[:3, :3] @ c + frame.inv[:3, 3]
+                    if F_ is not None:
+                        c = F_[:3, :3] @ c + F_[:3, 3]
                     off = low < under - 0.05 or not (sx0 - 0.05 <= c[0] <= sx1 + 0.05 and sz0 - 0.05 <= c[2] <= sz1 + 0.05)
                 else:
                     on, off = None, low < boxes[b.uid][0][1] - 0.05    # fell, or sank in the heap it was packed in
@@ -1700,7 +1847,7 @@ class Scene:
                 else:
                     placed += 1
                     b.meta["placed_at"] = b.pose.copy()
-                    self._poured[b.uid] = (holder.name, support, floor)
+                    self._poured[b.uid] = (holder.name, support, floor, None if frame is None else frame.F.copy())
             log.debug("pour on %s: batch of %d, %.2f s simulated", holder.name, len(new), t)
         if knocked:
             log.warning("pour on %s: %d items placed before fell: %s%s", holder.name, len(knocked),
@@ -1717,9 +1864,10 @@ class Scene:
         self._report(r, on=holder.name)
         return r
 
+    @_in_frame
     def scatter(self, surface: Body, items: Iterable["Instance"], region, gap: float = 0.03, tries: int = 200,
                 part=None, min_tilt: float = 15.0, orientation: str = "any", level: dict | None = None) -> Report:
-        """Spread items on a flat surface inside `region` = (xmin, xmax, zmin, zmax), random turn about the vertical,
+        """Spread items on a flat surface inside `region` = (xmin, xmax, zmin, zmax) in the holder's frame, random turn about the vertical,
         on the holder's top layer or on one `level` from shelves() (a shelf under another, a rack's tier),
         at least `gap` apart (footprint to footprint), never on top of each other. Each item rests in one of its
         stable poses, drawn by how often a dropped object lands that way: physics decides them (`_stable`), the item
@@ -1936,7 +2084,7 @@ class Scene:
         if part is not None:
             if isinstance(part, Region):                                # the holder outside the box: its samples
                 keep |= fm.uid == holder.uid                            # inside the box are dropped (a big
-                cut = (holder.uid, np.linalg.inv(holder.pose), part)    # triangle is cut there, not kept whole)
+                cut = (holder.uid, np.linalg.inv(_framed_pose(holder)), part)    # triangle is cut there, not kept whole)
             else:
                 keep |= (fm.uid == holder.uid) & ~np.isin(fm.part, self._part_indices(holder, part))
         upto = float(grid.rim) + 0.05
@@ -2124,6 +2272,8 @@ class Scene:
             if holder.meta.get("released"):                             # the bin as it was when filled
                 M = home["pose"] @ np.linalg.inv(holder.pose)
                 c = M[:3, :3] @ c + M[:3, 3]
+            if home.get("frame") is not None:                           # its cells are in the holder's frame
+                c = home["frame"][:3, :3] @ c + home["frame"][:3, 3]
             inside, r_ = home["inside"], home["res"]
             i, j = int(np.floor((c[0] - home["x0"]) / r_)), int(np.floor((c[2] - home["z0"]) / r_))
             nz, nx = inside.shape
@@ -2348,12 +2498,13 @@ class Scene:
             policies = sorted({str(by[k].meta.get("policy")) for k in g})
             log.warning("check: %d touching items fail the bump together (%s): %s", len(g), "/".join(policies), ", ".join(g))
 
+    @_in_frame
     def stack(self, surface: Body, items: Iterable["Instance"], at, part=None, yaw_deg: float = 0.0,
               level: dict | None = None) -> Report:
-        """One item on top of the other at `at` = (x, z), on the holder's top layer or on one `level` from shelves():
+        """One item on top of the other at `at` = (x, z) in the holder's frame, on the holder's top layer or on one `level` from shelves():
         each comes to rest on what is already there, so plates
-        stack and bowls nest by their own shapes. `yaw_deg` turns the items about the vertical from as made, the
-        same way as `add(yaw_deg=)`: a single item with `at` and `yaw_deg` is how a script sets one object at an
+        stack and bowls nest by their own shapes. `yaw_deg` turns the items about the vertical from as made, in the
+        holder's frame (the holder's turn added), the same way as `add(yaw_deg=)`: a single item with `at` and `yaw_deg` is how a script sets one object at an
         exact spot and direction (a fork beside a plate, its handle towards the seat). The footprint of the turned
         item is centred on `at`. Each item rests on what the scene's map has under it there (the surface, objects
         already placed by any helper, other fixed things); one that something overhead would hold down is skipped."""
@@ -2380,6 +2531,7 @@ class Scene:
         self._report(r, on=surface.name)
         return r
 
+    @_in_frame
     def compartments(self, container: Body, part=None, min_area: float = 0.002, min_width: float = 0.02,
                      level: dict | None = None) -> list[dict]:
         """The separate pockets of a container (the compartments of a cutlery tray, the cells of a crate, the bins
@@ -2524,6 +2676,7 @@ class Scene:
         back, wall = fit
         return max(back + heap * max(tall) + 0.012, wall)
 
+    @_in_frame
     def palletize(self, pallet: Body, boxes: Iterable["Instance"], height_limit: float = 1.2, gap: float = 0.002,
                   tolerance: float = 0.15) -> Report:
         """Build boxes up in flat layers on a pallet, as a palletizing robot does: biggest first; each layer made of
@@ -2535,7 +2688,7 @@ class Scene:
         pallet's)."""
         import numpy as np
 
-        self._need_yaw("palletize", pallet, 90)                        # boxes are laid along the scene's axes
+        self._need_yaw("palletize", pallet)                           # boxes are laid along the pallet's sides
         g = self._grid(pallet, None, height_limit=1e9)
         finite = np.isfinite(g.top)
         if not finite.any():
@@ -2657,6 +2810,7 @@ class Scene:
         self._report(r, on=pallet.name)
         return r
 
+    @_in_frame
     def shelves(self, container: Body, part=None, min_area: float = 0.01) -> list[dict]:
         """The horizontal supports inside a container, bottom up: each with its height (world y), its x/z extent and
         the clear height above it (to the next level; on the top level, to the holder's lowest geometry over it, all
@@ -2666,12 +2820,12 @@ class Scene:
         the geometry: each level is a connected area of the holder's surfaces with open space over them (a wall, a
         rail or a thick board's underside is none; a tilted deck is one level, `y` its low edge and `rise` how much
         higher its back is), of at least `min_area`, a 5 cm square fitting in it; areas at one height are one level (the halves of a
-        shelf a post splits) when they cover a quarter of their outline. The holder may be turned any way: a level's x/z
-        extent is then the box around it along the scene's axes, and the helpers given the level (`level=`) read its
-        own cells. A front lip is looked for only on a holder as made, its front facing +Z."""
+        shelf a post splits) when they cover a quarter of their outline. Extents are in the holder's frame: the
+        scene's x/z turned with the holder about its origin, so along its sides however it is turned. A front lip is looked for at the holder's front, its +Z."""
         import numpy as np
 
-        facing = abs(math.degrees(math.atan2(container.pose[0, 2], container.pose[2, 2]))) <= 1.0
+        P = _framed_pose(container)
+        facing = abs(math.degrees(math.atan2(P[0, 2], P[2, 2]))) <= 1.0
         pts, tris = container.mesh(part)
         s = self._mesh_samples(pts, tris)
         # The levels: the holder's support areas (_supports: surfaces with open space over them, a tilted deck one
@@ -2745,7 +2899,7 @@ class Scene:
             z0, z1 = a["z"]
             near = s[(s[:, 0] > x0) & (s[:, 0] < x1) & (s[:, 1] > a["y"] + 0.002) &
                      (s[:, 1] < a["y"] + min(0.04, a["clear"] - 0.01)) & (s[:, 2] > z1 - 0.06) & (s[:, 2] < z1 + 0.03)]
-            if len(near) and facing:                                   # the front is at +Z only on a holder as made
+            if len(near) and facing:                                   # the holder's front: +Z in its frame
                 a["lip"] = float(near[:, 1].max() - a["y"])
                 a["z"] = (z0, min(z1, float(near[:, 2].min()) - 0.003))
         log.debug("shelves: %s: %d found%s%s", container.name, len(levels), ": " if levels else
@@ -2768,7 +2922,8 @@ class Scene:
             idx = (list(part) if isinstance(part, (set, frozenset, list, tuple)) else
                    [k for k, (n, _, _) in enumerate(holder.parts)
                     if part is None or isinstance(part, Region) or (part(n) if callable(part) else n.startswith(part))])
-            R, t = holder.pose[:3, :3], holder.pose[:3, 3]
+            P = _framed_pose(holder)
+            R, t = P[:3, :3], P[:3, 3]
             parts = [(np.asarray(holder.parts[k][1], float) @ R.T + t, holder.parts[k][2]) for k in idx]
             dropped = pack.drop_solid(sup, pack.solid_spans(parts, self.res, (sup.x0, sup.z0)))
             n = pack.support_areas(sup)
@@ -2963,6 +3118,7 @@ class Scene:
             at -= self.res
         return None
 
+    @_in_frame
     def rows(self, container: Body, lanes: Sequence[Sequence["Instance"]], shelf: dict, gap: float = 0.006,
              front_margin: float = 0.01, side_margin: float = 0.01) -> Report:
         """Front-facing rows on a shelf (see `shelves()`): lane k holds `lanes[k]`, front to back, pushed to the
@@ -2972,7 +3128,7 @@ class Scene:
         and against the objects other helpers placed there: it rests on what is under it, and moves further back where
         something stands or juts out over it. On an open top (`clear` inf: a counter, a checkout belt) items may be
         any height, under whatever else of the scene is over them. Lanes that don't fit across, items too tall for the clear height or past the back are skipped.
-        The holder must stand as made, its front facing +Z (not turned)."""
+        The front is the holder's own +Z (in its frame), however the holder is turned about the vertical."""
         self._need_yaw("rows", container, 0)
         self._rows_holder = container                                  # _row_spot reads a tilted shelf's own layer
         slab = self._with_placed(self._slab(container, shelf), container, shelf["y"])
@@ -3039,12 +3195,13 @@ class Scene:
         self._report(r, on=container.name)
         return r
 
+    @_in_frame
     def slots(self, rack: Body, items: Iterable["Instance"], part=None) -> Report:
         """Upright items (plates) in the gaps between the tines of a wire rack, found from the rack's geometry:
         a plate dropped between two rows of tines comes down to the floor wires; on a tine it stays high. The
         rack's heightmap (highest wire per column) gives where each plate would rest; a gap is a run where it
         reaches the floor, with tines on at least one side. A slot something is already in (a plate of an earlier
-        call, an object another helper put there, a fixed thing) is skipped. The rack must stand as made (not turned)."""
+        call, an object another helper put there, a fixed thing) is skipped. The rack may be turned any way about the vertical."""
         import numpy as np
 
         import statistics
@@ -3113,11 +3270,12 @@ class Scene:
 
     # -- physics ------------------------------------------------------------------------------------------------
     # -- hanging on a vertical board ------------------------------------------------------------------------------
+    @_in_frame
     def hang(self, board: Body, items: Iterable["Instance"], part=None, style: str = "tidy",
              spacing: float = 0.02) -> Report:
         """Hang items on a vertical board (a pegboard, a workbench back wall, a plain wall), each resting on hooks under
         gravity, from geometry alone. The board's face is its largest vertical flat area facing the open side (the
-        body's front, +Z, among equals); `part` (indices or `box(lo, hi)`) narrows the search. Holes in the face (a
+        board's own front, +Z, among equals); `part` (indices or `box(lo, hi)`) narrows the search. Holes in the face (a
         pegboard) are found and hooks go into them; a face without holes takes hooks anywhere. Each item hangs flat
         against the face, long side vertical, from what its outline offers: a through-hole near one end (one hook
         through it), a gap open at the bottom (one hook in its top, between plier handles), or a narrowing under a
@@ -3174,6 +3332,8 @@ class Scene:
         if boxes:
             hooks = self.add_boxes(boxes, name=f"hooks_{board.name}_{len(self.bodies)}")
             hooks.meta["policy"] = "hooks"
+            if _FRAME.get() is not None:                               # made in the board's frame
+                hooks.pose[:] = _FRAME.get().inv
         rep = Report("hang", placed, skipped, notes)
         self._report(rep, on=board.name)
         return rep
@@ -3241,7 +3401,7 @@ class Scene:
         best = max(g[0] for g in groups.values())
         lo_all, hi_all = pts.min(0), pts.max(0)
         centre = (lo_all + hi_all) / 2
-        front = board.pose[:3, :3] @ np.array([0, 0, 1.0])
+        front = _framed_pose(board)[:3, :3] @ np.array([0, 0, 1.0])
 
         def score(item):
             (ax, _), (ar, ids) = item
@@ -3296,7 +3456,7 @@ class Scene:
         blocked = np.zeros((nu, nv), bool)
         fm = self._fixed_map()                                           # fixed things: the scene map
         hooks = [b.uid for b in self.bodies if b.static and b.meta.get("policy") == "hooks"]
-        T = fm.T[~np.isin(fm.uid, hooks)]
+        T = fm.framed(~np.isin(fm.uid, hooks))                           # in the board's frame
         sources = [(T.reshape(-1, 3), np.arange(len(T) * 3).reshape(-1, 3))] if len(T) else []
         for body in self.bodies:                                         # objects placed by the helpers
             if body.static or body.meta.get("policy") == "hooks" or body.meta.get("board") == board.name:

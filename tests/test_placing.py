@@ -1,3 +1,4 @@
+import math
 """Placing helpers on made-up geometry: no service, no download. A holder is a GLB written here (named parts, holder
 collision shapes as for a registry object); items are small GLBs served by a stand-in for an Instance (fakes.py)."""
 import numpy as np
@@ -330,17 +331,20 @@ def test_fill_arrange_is_neat_or_heap(scene, tmp_path):
         scene.fill(bin_, _balls(tmp_path, 1), arrange="tidy")
 
 
-def test_helpers_bound_to_the_scene_axes_refuse_a_turned_holder(scene, tmp_path):
+def test_helpers_take_a_turned_holder_and_refuse_a_tilted_one(scene, tmp_path):
     cab = _glb(tmp_path / "cab.glb", {"shelf": ((0.6, 0.01, 0.4), (0, 1.0, 0))})
-    turned = scene.add_file(cab, yaw_deg=90, name="turned")
-    with pytest.raises(ValueError, match="rows: turned is turned 90 degrees"):
-        scene.rows(turned, [_balls(tmp_path, 1)], dict(y=1.005, clear=0.3, x=(-0.2, 0.2), z=(-0.3, 0.3)))
+    turned = scene.add_file(cab, yaw_deg=90, name="turned")                  # along its own sides, as made
+    assert scene.rows(turned, [_balls(tmp_path, 1)], dict(y=1.005, clear=0.3, x=(-0.2, 0.2), z=(-0.15, 0.15))).placed == 1
     carton = _Item(_glb(tmp_path / "carton.glb", {"carton": ((0.3, 0.2, 0.2), (0, 0.1, 0))}), "test/carton")
-    skew = scene.add_file(_glb(tmp_path / "deck.glb", {"deck": ((0.8, 0.02, 0.6), (0, -0.01, 0))}), yaw_deg=30, name="skew")
-    with pytest.raises(ValueError, match="palletize: skew is turned 30 degrees"):
-        scene.palletize(skew, [carton])
-    square = scene.add_file(_glb(tmp_path / "deck.glb", {"deck": ((0.8, 0.02, 0.6), (0, -0.01, 0))}), yaw_deg=90, name="square")
-    assert scene.palletize(square, [carton]).placed == 1
+    skew = scene.add_file(_glb(tmp_path / "deck.glb", {"deck": ((0.8, 0.02, 0.6), (0, -0.01, 0))}), (2, 0, 0),
+                          yaw_deg=30, name="skew")
+    assert scene.palletize(skew, [carton]).placed == 1
+    tilted = scene.add_file(_glb(tmp_path / "deck.glb", {"deck": ((0.8, 0.02, 0.6), (0, -0.01, 0))}), (4, 0, 0),
+                            name="tilted")
+    a = math.radians(10)                                                     # leaning 10 degrees about x
+    tilted.pose[:3, :3] = [[1, 0, 0], [0, math.cos(a), -math.sin(a)], [0, math.sin(a), math.cos(a)]]
+    with pytest.raises(ValueError, match="palletize: tilted is tilted 10 degrees"):
+        scene.palletize(tilted, [carton])
 
 
 def test_an_item_of_the_bin_below_leaves_the_map_of_the_bin_above_alone(scene):

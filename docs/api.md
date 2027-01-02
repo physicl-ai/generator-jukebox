@@ -311,9 +311,8 @@ counter). Found from
 the geometry: each level is a connected area of the holder's surfaces with open space over them (a wall, a
 rail or a thick board's underside is none; a tilted deck is one level, `y` its low edge and `rise` how much
 higher its back is), of at least `min_area`, a 5 cm square fitting in it; areas at one height are one level (the halves of a
-shelf a post splits) when they cover a quarter of their outline. The holder may be turned any way: a level's x/z
-extent is then the box around it along the scene's axes, and the helpers given the level (`level=`) read its
-own cells. A front lip is looked for only on a holder as made, its front facing +Z.
+shelf a post splits) when they cover a quarter of their outline. Extents are in the holder's frame: the
+scene's x/z turned with the holder about its origin, so along its sides however it is turned. A front lip is looked for at the holder's front, its +Z.
 
 ### `Scene.compartments(container: Body, part=None, min_area: float = 0.002, min_width: float = 0.02, level: dict | None = None) -> list[dict]`
 
@@ -397,7 +396,7 @@ stage's own shapes, masses and materials: the physics settle() and check() use, 
 rest there), so the rested poses are the placed poses, and later helpers see the heap. If to_stage() was not
 called, the stage is built here with its defaults, as settle() does.
 
-`region` = (xmin, xmax, zmin, zmax) where items start (world x/z; default: the holder's support, or a
+`region` = (xmin, xmax, zmin, zmax) where items start (in the holder's frame; default: the holder's support, or a
 container's inside). `spread` (metres): items start around the region's centre within that radius (a tighter
 pile) instead of anywhere in it. `batch`: how many fall at once (more is messier). `orientation`: "random"
 (any), "upright" (as made, turned about the vertical). `tumble` (rad/s): a spin as they fall. `height_limit`
@@ -416,7 +415,7 @@ Needs MuJoCo (pip install 'generator-jukebox[mujoco]', or [isaac] inside Isaac S
 
 *method, `generator_jukebox.place`*
 
-Spread items on a flat surface inside `region` = (xmin, xmax, zmin, zmax), random turn about the vertical,
+Spread items on a flat surface inside `region` = (xmin, xmax, zmin, zmax) in the holder's frame, random turn about the vertical,
 on the holder's top layer or on one `level` from shelves() (a shelf under another, a rack's tier),
 at least `gap` apart (footprint to footprint), never on top of each other. Each item rests in one of its
 stable poses, drawn by how often a dropped object lands that way: physics decides them (`_stable`), the item
@@ -440,16 +439,16 @@ container's and any other fixed body's (lips, rails, housings, a box set on the 
 and against the objects other helpers placed there: it rests on what is under it, and moves further back where
 something stands or juts out over it. On an open top (`clear` inf: a counter, a checkout belt) items may be
 any height, under whatever else of the scene is over them. Lanes that don't fit across, items too tall for the clear height or past the back are skipped.
-The holder must stand as made, its front facing +Z (not turned).
+The front is the holder's own +Z (in its frame), however the holder is turned about the vertical.
 
 ### `Scene.stack(surface: Body, items: Iterable['Instance'], at, part=None, yaw_deg: float = 0.0, level: dict | None = None) -> Report`
 
 *method, `generator_jukebox.place`*
 
-One item on top of the other at `at` = (x, z), on the holder's top layer or on one `level` from shelves():
+One item on top of the other at `at` = (x, z) in the holder's frame, on the holder's top layer or on one `level` from shelves():
 each comes to rest on what is already there, so plates
-stack and bowls nest by their own shapes. `yaw_deg` turns the items about the vertical from as made, the
-same way as `add(yaw_deg=)`: a single item with `at` and `yaw_deg` is how a script sets one object at an
+stack and bowls nest by their own shapes. `yaw_deg` turns the items about the vertical from as made, in the
+holder's frame (the holder's turn added), the same way as `add(yaw_deg=)`: a single item with `at` and `yaw_deg` is how a script sets one object at an
 exact spot and direction (a fork beside a plate, its handle towards the seat). The footprint of the turned
 item is centred on `at`. Each item rests on what the scene's map has under it there (the surface, objects
 already placed by any helper, other fixed things); one that something overhead would hold down is skipped.
@@ -474,7 +473,7 @@ Upright items (plates) in the gaps between the tines of a wire rack, found from 
 a plate dropped between two rows of tines comes down to the floor wires; on a tine it stays high. The
 rack's heightmap (highest wire per column) gives where each plate would rest; a gap is a run where it
 reaches the floor, with tines on at least one side. A slot something is already in (a plate of an earlier
-call, an object another helper put there, a fixed thing) is skipped. The rack must stand as made (not turned).
+call, an object another helper put there, a fixed thing) is skipped. The rack may be turned any way about the vertical.
 
 ### `Scene.hang(board: Body, items: Iterable['Instance'], part=None, style: str = 'tidy', spacing: float = 0.02) -> Report`
 
@@ -482,7 +481,7 @@ call, an object another helper put there, a fixed thing) is skipped. The rack mu
 
 Hang items on a vertical board (a pegboard, a workbench back wall, a plain wall), each resting on hooks under
 gravity, from geometry alone. The board's face is its largest vertical flat area facing the open side (the
-body's front, +Z, among equals); `part` (indices or `box(lo, hi)`) narrows the search. Holes in the face (a
+board's own front, +Z, among equals); `part` (indices or `box(lo, hi)`) narrows the search. Holes in the face (a
 pegboard) are found and hooks go into them; a face without holes takes hooks anywhere. Each item hangs flat
 against the face, long side vertical, from what its outline offers: a through-hole near one end (one hook
 through it), a gap open at the bottom (one hook in its top, between plier handles), or a narrowing under a

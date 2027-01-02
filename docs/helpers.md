@@ -120,6 +120,24 @@ scene.fill(rack, bread, spread="in turn")                 # the lowest level fir
 - No hand-made slab (`part=box(...)` at a shelf's height) for a level `shelves()` found: it misses a tilted deck's
   slope, the dividers and what is over the level.
 
+## Turned holders: the holder's frame
+
+A holder can stand turned any way about the vertical (`add(..., yaw_deg=30)`, a table askew, a rack against an angled
+wall). Every helper works in the holder's own frame: the scene's x/z turned with the holder about its origin. So a
+holder gets the same placement, relative to it, at any turn, and:
+
+- `region=` (`scatter`, `pour`) and `at=` (`stack`) are in the holder's frame: at 0 degrees the scene's own x/z,
+  turned with the holder otherwise. The same numbers place on the same part of the holder at any turn.
+- `stack(yaw_deg=)` turns an item from the holder's own axes.
+- `shelves()` gives each level's extent along the holder's sides; `rows()` lays lanes from the holder's front (its
+  own +Z), `slots()` and `palletize()` along its sides, `hang()` on its board's face.
+- A tilted holder (turned about a horizontal axis) is refused: helpers work on a level holder.
+
+```python
+table = scene.add(table_instance, position=(1.0, 0.0, 0.5), yaw_deg=25)   # any table from the registry
+scene.scatter(table, items, region=(0.7, 1.3, 0.3, 0.7))           # about the table's middle, along its sides
+```
+
 ## Selecting part of a holder: `part=`
 
 Every helper (and `shelves`, `compartments`) takes `part=` to work on one part of a holder:

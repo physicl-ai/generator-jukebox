@@ -744,11 +744,10 @@ def test_shelves_takes_any_turn(scene, tmp_path):
     unit = _glb(tmp_path / "unit.glb", boards)
     turned = scene.shelves(scene.add_file(unit, yaw_deg=90, name="quarter"))
     assert [round(s["y"], 2) for s in turned] == [0.3, 0.7]
-    assert all(s["x"][1] - s["x"][0] < s["z"][1] - s["z"][0] for s in turned)        # the long side now along z
+    assert all(s["x"][1] - s["x"][0] > s["z"][1] - s["z"][0] for s in turned)        # along its own sides: as made
     skew = scene.shelves(scene.add_file(unit, yaw_deg=30, position=(2, 0, 0), name="skew"))
-    assert [round(s["y"], 2) for s in skew] == [0.3, 0.7]                          # the box around each board:
-    w = 0.5 * math.cos(math.radians(30)) + 0.3 * math.sin(math.radians(30))         # along x
-    assert all(abs((s["x"][1] - s["x"][0]) - w) < 0.02 for s in skew), skew
+    assert [round(s["y"], 2) for s in skew] == [0.3, 0.7]                          # each board along the holder's
+    assert all(s["x"] == pytest.approx((1.75, 2.25), abs=0.005) for s in skew), skew   # sides, about its origin
 
 
 def test_deprecated_calls_say_so(scene, tmp_path):
