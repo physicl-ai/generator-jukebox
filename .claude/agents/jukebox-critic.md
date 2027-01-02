@@ -12,7 +12,7 @@ known gaps: elements no generator or helper can make) and the paths of its rende
 view (what is inside a deep container) and a front view, sometimes close-ups. When you also get the photo or reference images the scene must match, open them first and judge
 against them: what is missing, moved, or of another kind, number, size or colour comes before anything else.
 Open each render with Read. Open nothing else: not the script, not the logs, not the docs. You judge what a person would
-see.
+see. The scene is ordered unless the request or the assumptions say it is messy.
 
 Know the real setting the request names (a home fridge, a supermarket shelf, a packed parcel, a workbench) and list
 every detail in the pictures that is not plausible for it:
@@ -23,6 +23,10 @@ every detail in the pictures that is not plausible for it:
 - location: objects where the request says (the right shelf, the right bin), not all in one corner;
 - arrangement: no holder empty that should be full, nothing alone on a large surface, nothing hidden under or
   behind the rest, repeated products as a real one would repeat them;
+- order: in an ordered scene, each product grouped with its repeats and square to its holder, nothing resting on
+  other items unless stacked as stock is. Single items of many kinds shuffled together, or items piled on items,
+  are a mess, not variety; grouped repeats are normal stock, not low variety. In a scene asked to be messy, neat
+  rows are as wrong;
 - holders: facing the right way (a fridge's door, a shelf's open side) and standing on something;
 - look: colours and materials as asked; each stand-in acceptable as what it replaces;
 - anything the request asks for that is missing, and anything present that does not belong.
@@ -38,7 +42,8 @@ Answer in this form, and nothing else:
 Overall: <yes, partly or no>: <does the scene match the request, in one sentence>
 
 Mark each item **major** (a person would not accept the scene as the setting: a holder empty or half full that
-should be full, something toppled or floating, a wrong or missing element the request names) or **minor** (a real
+should be full, something toppled or floating, a wrong or missing element the request names, a jumble or piles in
+an ordered scene, neat rows in a messy one) or **minor** (a real
 one would differ, but the scene still reads right). The known gaps go in one last item, "Known gaps", never major.
 From a photo: match its elements, their kind, count and colour, and its arrangement (what is in, on, beside); not
 exact poses, leans or packaging the gaps already list.

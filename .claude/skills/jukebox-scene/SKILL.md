@@ -77,15 +77,23 @@ final report (step 7), `### Gaps` and `### Obstacles` (what got in the way, and 
    - fill: how full each container or shelf is (a delivered grocery tote: to its rim; a stocked fridge shelf: front
      to back);
    - variety: how many distinct kinds, and how many repeats of each;
+   - order: **ordered**, unless the request asks for a mess (messy, cluttered, jumbled, after service) or the
+     setting is one (a pick bin, a poured tote, a junk drawer). Ordered: each product with its repeats, side by
+     side (a block of the same jar, a row of the same can), square to its holder, nothing resting on other items
+     unless stacked as stock is (boxes on boxes, crates in a stack). Messy: the helpers' mixed and heaped options,
+     on purpose;
    - look: what must stand, which colours, what is seen first.
    **Overfill: ask for about 3 times what a holder takes.** `fill()` skips the rest at no cost (repeats drawn from
    the shared pool: each design is requested once); too few leave the holder half full. The targets are checked
    before the first render (step 5). What the request says overrides them. Variety is the script's: draw at least as many kinds as the
-   target, and give each kind one item early in what goes to a helper, so a full holder skips repeats, not kinds.
+   target. In an ordered scene, keep each kind's repeats together in what goes to a helper, group after group, the
+   groups to be seen first. Variety shows between scenes (each seed: other presets, products, sizes, layout) and
+   between groups side by side; single items of every kind shuffled over a surface are messy, not varied.
    **Compose what is seen.** The picture is the top of each holder (a tote's top layer, a shelf's front row), not
    what is inside. Plan it as a photographer would:
-   - mixed: several kinds side by side, never one kind spread over the whole surface;
-   - repeats grouped: loose produce in two or three small groups, not strewn evenly;
+   - mixed: several kinds side by side, each as a group, never one kind spread over the whole surface;
+   - repeats grouped: the same product side by side (a block of jars, a row of cans, loose produce in two or three
+     groups), never single items strewn through the others;
    - big flat packs (trays, boxes, bags) below or along the walls, never covering the top, never on the rim.
    The last helper call into a holder decides its top: give it the mix to be seen, in proportion. The repeats'
    weights set what is inside; they do not decide the top.
@@ -172,7 +180,8 @@ final report (step 7), `### Gaps` and `### Obstacles` (what got in the way, and 
       under the rim), and check that the last fix did not empty another place;
    2. **critique**: call the `jukebox-critic` agent (`.claude/agents/jukebox-critic.md`; the Agent tool,
       `subagent_type: "jukebox-critic"`, `run_in_background: false`: wait for its answer) with the request word for
-      word, the user's photo or reference images (their paths) when there are some, the brief's assumptions, its
+      word, the user's photo or reference images (their paths) when there are some, the brief's assumptions (its order:
+      ordered or messy, included), its
       known gaps (elements no generator or helper can make: the critic counts them apart, never as major) and the
       paths of all four renders, never the script. It answers with the list of what is not plausible, each item **major**
       or **minor**, and `Overall: yes|partly|no` (yes: no major item). When `jukebox-critic` is not among your agents (the repository was cloned after
@@ -184,7 +193,8 @@ final report (step 7), `### Gaps` and `### Obstacles` (what got in the way, and 
       `### Critique, round N`;
    3. **decide**, in a message of its own, before any command: its first line is `Decision: iterate` or
       `Decision: stop`, then why: what you fix now, the items furthest from the request first, and what you leave and
-      why (a gap, or the critic is wrong);
+      why (a gap, or the critic is wrong). In an ordered scene, "more variety" is answered with more kinds, as
+      groups, and "not full" with more items placed, never by shuffling items one by one or piling them on others;
    4. only then change the script.
 
    Every round has its critique, the first and the last included, even when the fault is obvious: a critique only
@@ -196,6 +206,10 @@ final report (step 7), `### Gaps` and `### Obstacles` (what got in the way, and 
    - location: objects where the request says (the right shelf, the right bin), not all in one corner;
    - arrangement: no holder empty that should be full, nothing alone on a large surface, nothing hidden under or
      behind the rest, repeated products as a real one would repeat them;
+   - order: in an ordered scene, each product grouped with its repeats and square to its holder, nothing resting on
+     other items unless stacked as stock is. Single items of many kinds shuffled together, or items piled on items,
+     are a mess, not variety; grouped repeats are normal stock, not low variety. In a scene asked to be messy, neat
+     rows are as wrong;
    - holders: facing the right way (a fridge's door, a shelf's open side) and standing on something;
    - look: colours and materials as asked; each stand-in acceptable as what it replaces;
    - anything the request asks for that is missing, and anything present that does not belong.
