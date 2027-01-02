@@ -704,3 +704,72 @@ def test_the_limits_are_the_services():
     limit is the tracker's own for a ticket's description, lower than the service's."""
     assert report.TICKET_CHARS < 250_000
     assert (report.MAX_FILES, report.MAX_FILE_BYTES, report.MAX_NOTE) == (60, 40 * 1024 * 1024, 2000)
+
+
+def test_the_ticket_has_the_final_script_once_and_each_round_as_its_changes(folder, tmp_path):
+    """The ticket: no round's script in full, the final script once, the changes of each round and to the final
+    script; short steps. The page keeps every round's script and the steps whole."""
+    session = _transcript(tmp_path, folder)
+    page = report.build(folder, session).read_text()
+    ticket = (folder / "report" / "ticket.md").read_text()
+    assert "+++ Script, round" not in ticket and "*Script, round 1: the final script below, with the later changes undone.*" in ticket
+    assert ticket.count("+++ Final script") == 1 and "+++ Changes from round 1" in ticket
+    assert "+++ Changes from the last round to the final script" in ticket      # the docstring came after the last run
+    assert "Script, round 1" in page and "Script, round 2" in page
+    steps = ticket.split("+++ Steps, in order")[1].split("\n+++")[0]
+    assert all(len(x) < report.STEP_CHARS + 40 for x in steps.splitlines())
+
+
+def _fake_service(monkeypatch, fail=False):
+    import urllib.request
+
+    from generator_jukebox import Client
+
+    sent = []
+
+    def fake_request(self, method, path, *, body=None, **kw):
+        sent.append((method, path, body))
+        if path == "/reports/uploads":
+            return {"uploads": [{"name": f["name"], "uploadUrl": f"https://storage.example/{f['name']}",
+                                 "assetUrl": f"https://uploads.tracker.invalid/{f['name']}"} for f in body["files"]]}
+        if path == "/reports" and fail:
+            raise RuntimeError("502 from the service")
+        return {"id": "issue-1"}
+
+    class Done:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return b""
+
+    monkeypatch.setattr(Client, "_request", fake_request)
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: Done())
+    return Client(api_key="k" * 40, base_url="https://api.example/v1/jukebox"), sent
+
+
+def test_a_ticket_too_long_comes_with_the_whole_report_and_the_page_says_it_was_sent(folder, tmp_path, monkeypatch):
+    session = _transcript(tmp_path, folder)
+    client, sent = _fake_service(monkeypatch)
+    fit = report._fit
+    monkeypatch.setattr(report, "_fit", lambda text, limit=3000: fit(text, limit))
+    assert client.report(folder, transcript=session) == {"id": "issue-1"}
+    ticket = [b for _, p, b in sent if p == "/reports"][0]
+    assert {"name": report.FULL, "assetUrl": f"https://uploads.tracker.invalid/{report.FULL}"} in ticket["attachments"]
+    assert len(ticket["feedback"]) <= 3000 and ticket["feedback"].startswith("# [jukebox feedback] box_scene")
+    assert f"the whole report is attached ({report.FULL})" in ticket["feedback"]
+    full = (folder / "report" / report.FULL).read_text()
+    assert len(full) > 3000 and "+++ Steps, in order" in full and "https://uploads.tracker.invalid/" in full
+    assert any(f["contentType"] == "text/markdown" for _, p, b in sent if p == "/reports/uploads" for f in b["files"])
+    page = (folder / "report" / "index.html").read_text()
+    assert "Sent: report issue-1" in page and "not sent" not in page
+    assert json.loads((folder / "report" / "sent.json").read_text())["status"] == "sent"
+
+
+def test_a_sending_that_failed_is_said_on_the_page(folder, tmp_path, monkeypatch):
+    session = _transcript(tmp_path, folder)
+    client, sent = _fake_service(monkeypatch, fail=True)
+    with pytest.raises(RuntimeError):
+        client.report(folder, transcript=session)
+    page = (folder / "report" / "index.html").read_text()
+    assert "Sending failed: RuntimeError: 502 from the service" in page and "Draft, not sent" not in page
+    assert json.loads((folder / "report" / "sent.json").read_text())["status"] == "failed"
+    assert not (folder / "report" / report.FULL).exists()          # short enough: no whole report beside it

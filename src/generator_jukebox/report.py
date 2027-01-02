@@ -575,7 +575,7 @@ details.section>summary{font-size:18px;font-weight:600;margin-top:22px}details>d
 .prop{display:flex;padding:5px 4px;border-radius:4px}.prop:hover{background:#f0f0f2}.prop .k{width:96px;flex:none;color:#8a8f98}
 .prop .v{flex:1;min-width:0;overflow-wrap:anywhere}.chip{display:inline-block;border:1px solid #e1e2e5;border-radius:12px;
 padding:0 8px;margin:0 4px 4px 0;font-size:12px;background:#fff}.dot{display:inline-block;width:8px;height:8px;
-border-radius:50%;margin-right:6px;background:#bec2c8}.dot.draft{background:transparent;border:1.5px dashed #9a9ea6}
+border-radius:50%;margin-right:6px;background:#bec2c8}.dot.draft{background:transparent;border:1.5px dashed #9a9ea6}.dot.sent{background:#2e9d5b}.dot.failed{background:#d1453b}
 .side-h{color:#8a8f98;font-size:12px;font-weight:500;margin:16px 4px 4px}.step{font:12px ui-monospace,Menlo,monospace;
 margin:2px 0;white-space:pre-wrap;overflow-wrap:anywhere}.step.call{color:#3b5bdb}.step.result{color:#8a8f98}
 .step.text{color:#282a30}.fit-good{background:#e7f6ec;border-color:#bfe5cb}
@@ -1270,8 +1270,13 @@ def build(scene: str | os.PathLike[str] | None = None, transcript: str | os.Path
             md += [f"+++ Changes from round {n - 1}", "", "```diff", redact(change), "```", "", "+++", ""]
         if r["script"]:
             body.append(_fold(f"Script, round {n}", redact(r["script"])))
-        if r["script"] and not change:                            # the ticket: the first script, then the changes
-            md += [f"+++ Script, round {n}", "", "```python", redact(r["script"]), "```", "", "+++", ""]
+        if r["script"] and not change:        # the ticket: the final script once, each round as its changes
+            if prev and prev == r["script"]:
+                md += [f"*Script, round {n}: unchanged.*", ""]
+            elif final_script.exists():
+                md += [f"*Script, round {n}: the final script below, with the later changes undone.*", ""]
+            else:
+                md += [f"+++ Script, round {n}", "", "```python", redact(r["script"]), "```", "", "+++", ""]
         prev = r["script"] or prev
         body.append("</div></details>")
     body.append("<h2>Final</h2>")
@@ -1312,6 +1317,10 @@ def build(scene: str | os.PathLike[str] | None = None, transcript: str | os.Path
             f"| `{o['slug']}` | {o['format']} | {o['seed'] if o['seed'] is not None else ''} | `{o['hash']}` | "
             f"`{o['request_id'] or 'not given'}` |" for o in svc["objects"]] + ["", "+++", ""]
     if final_script.exists():
+        last = next((r["script"] for r in reversed(rnds) if r["script"]), None)
+        change = _diff(last, final_script.read_text(), "last round", "final") if last else ""
+        if change:
+            md += ["+++ Changes from the last round to the final script", "", "```diff", redact(change), "```", "", "+++", ""]
         body.append(_fold("Final script", redact(final_script.read_text())))
         md += ["+++ Final script", "", "```python", redact(final_script.read_text()), "```", "", "+++", ""]
     for old in rep.glob("*.scene.json"):                                   # an earlier report's: the scene may differ
@@ -1338,7 +1347,7 @@ def build(scene: str | os.PathLike[str] | None = None, transcript: str | os.Path
                         for s in t["steps"])
         body.append(f"<details class=section><summary>Steps, in order ({len(t['steps'])})</summary><div>{steps}</div></details>")
         steps_md = [f"+++ Steps, in order ({len(t['steps'])})", ""] + [
-            f"- **{s['kind']}**: " + _short(redact(s["text"]), 600).replace("\n", " ") for s in t["steps"]] + ["", "+++", ""]
+            f"- **{s['kind']}**: " + _short(redact(s["text"]), STEP_CHARS).replace("\n", " ") for s in t["steps"]] + ["", "+++", ""]
 
     side, groups = _props(run, t, svc, said, len(rnds), bare, overall, seeds, plans, missing)
     top = (f"<div class=top><span>Physicl</span><span class=sep>›</span><span>Jukebox feedback</span>"
@@ -1368,6 +1377,7 @@ _IMG = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
 
 # The service's limits: over one, it refuses the report and no
 # ticket is created, so a report is fitted to them before it is sent. Raising one here needs the service deployed first.
+STEP_CHARS = 160                # a step in the ticket: its start only (the page has them whole)
 TICKET_CHARS = 240_000          # the tracker: 250,000 for a description, counting an emoji as two (the service: 400,000)
 MAX_FILES = 60
 MAX_FILE_BYTES = 40 * 1024 * 1024
@@ -1421,8 +1431,6 @@ def send(client: Any, scene: str | os.PathLike[str] | None = None, transcript: s
     tracker's token):
     the ticket has the page's content (`report/ticket.md`: the side panel as a properties table, the sections, every
     render), the renders uploaded to the tracker, the `.scene.json` attached. Returns {"id"}, the report ID."""
-    import urllib.request
-
     build(scene, transcript, rating, note)
     rep = _dir(scene) / REPORT
     text = (rep / "ticket.md").read_text()
@@ -1440,29 +1448,68 @@ def send(client: Any, scene: str | os.PathLike[str] | None = None, transcript: s
     for n, f in files:
         if f.suffix.lower() not in _TYPES:
             raise ValueError(f"report file of an unexpected type: {n}")
-    text, files = _fit_files(text, files)
+    try:
+        text, files = _fit_files(text, files)
+        links = _upload(client, files)
+        text = _IMG.sub(lambda m: f"![{m.group(1)}]({links.get(m.group(2), m.group(2))})", text)
+        fitted = _fit(text)
+        if fitted != text:                        # shortened: the whole text goes with it, as a file
+            (rep / FULL).write_text(text)
+            links.update(_upload(client, [(FULL, rep / FULL)]))
+            attach.append(FULL)
+            head, _, rest = text.partition("\n")
+            fitted = _fit(f"{head}\n\n*Too long for a ticket: the whole report is attached ({FULL}).*\n{rest}")
+        run = json.loads((rep / "run.json").read_text()) if (rep / "run.json").exists() else {}
+        body = {"feedback": fitted, "meta": {"sdkVersion": __version__},
+                "attachments": [{"name": n, "assetUrl": links[n]} for n in attach if n in links]}
+        if rating or run.get("rating"):
+            body["rating"] = rating or run.get("rating")
+        if note or run.get("note"):
+            body["note"] = _fit_note(redact(note or run.get("note")))
+        out = client._request("POST", "/reports", body=body)
+    except Exception as e:
+        _mark_sent(rep, f"Sending failed: {type(e).__name__}: {e}", "failed")
+        raise
+    _mark_sent(rep, f"Sent: report {out.get('id', '')}", "sent")
+    return out
+
+
+FULL = "full_report.md"
+
+
+def _upload(client: Any, files: list[tuple[str, Path]]) -> dict[str, str]:
+    """Each file straight to the tracker's storage, with the headers it asked for (no Physicl key: another host).
+    Returns name to its asset URL."""
+    import urllib.request
+
     links: dict[str, str] = {}
-    if files:
-        ups = client._request("POST", "/reports/uploads", body={"files": [
-            {"name": n, "contentType": _TYPES[f.suffix.lower()], "size": f.stat().st_size} for n, f in files]})["uploads"]
-        for (n, f), u in zip(files, ups):
-            # Straight to the tracker's storage, with the headers it asked for (no Physicl key: another host).
-            req = urllib.request.Request(u["uploadUrl"], data=f.read_bytes(), method="PUT", headers={
-                "content-type": _TYPES[f.suffix.lower()], "cache-control": "public, max-age=31536000",
-                **{h["key"]: h["value"] for h in u.get("headers", [])}})
-            with urllib.request.urlopen(req, timeout=client.timeout) as r:
-                r.read()
-            links[n] = u["assetUrl"]
-    text = _IMG.sub(lambda m: f"![{m.group(1)}]({links.get(m.group(2), m.group(2))})", text)
-    text = _fit(text)
-    run = json.loads((rep / "run.json").read_text()) if (rep / "run.json").exists() else {}
-    body = {"feedback": text, "meta": {"sdkVersion": __version__},
-            "attachments": [{"name": n, "assetUrl": links[n]} for n in attach if n in links]}
-    if rating or run.get("rating"):
-        body["rating"] = rating or run.get("rating")
-    if note or run.get("note"):
-        body["note"] = _fit_note(redact(note or run.get("note")))
-    return client._request("POST", "/reports", body=body)
+    if not files:
+        return links
+    ups = client._request("POST", "/reports/uploads", body={"files": [
+        {"name": n, "contentType": _TYPES[f.suffix.lower()], "size": f.stat().st_size} for n, f in files]})["uploads"]
+    for (n, f), u in zip(files, ups):
+        req = urllib.request.Request(u["uploadUrl"], data=f.read_bytes(), method="PUT", headers={
+            "content-type": _TYPES[f.suffix.lower()], "cache-control": "public, max-age=31536000",
+            **{h["key"]: h["value"] for h in u.get("headers", [])}})
+        with urllib.request.urlopen(req, timeout=client.timeout) as r:
+            r.read()
+        links[n] = u["assetUrl"]
+    return links
+
+
+def _mark_sent(rep: Path, status: str, kind: str) -> None:
+    """The local page says what became of the sending: sent (with the report ID) or failed (with the error)."""
+    status = redact(status)
+    page = rep / "index.html"
+    if not page.exists():
+        return
+    text = page.read_text()
+    text = text.replace('<span class="dot draft"></span>Draft, not sent',
+                        f'<span class="dot {kind}"></span>{html.escape(status)}')
+    text = text.replace("built locally, not sent", html.escape(status))
+    page.write_text(text)
+    (rep / "sent.json").write_text(json.dumps({"status": kind, "text": status,
+                                               "time": time.strftime("%Y-%m-%dT%H:%M:%S%z")}) + "\n")
 
 
 def main(argv: list[str] | None = None) -> int:
